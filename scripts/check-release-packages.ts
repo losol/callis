@@ -127,7 +127,7 @@ try {
     consumer,
   );
   const contract = `
-import { analyze, compile, evaluate, evaluateAsync, Decimal, DateValue, Quantity, FhirPathError, FhirPathSemanticError } from '@callis/core';
+import { analyze, compile, evaluate, evaluateAsync, isFhirPathNode, Decimal, DateValue, Quantity, FhirPathError, FhirPathSemanticError } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -270,6 +270,7 @@ export async function check() {
     valueQuantity:{value:72.50,unit:'kg',system:'http://unitsofmeasure.org',code:'kg'}};
   for (const model of [r4,r5,r6]) {
     const [value, effective] = evaluate(weighed, 'Observation.value | Observation.effective', {model, output:'typed'});
+    if (!isFhirPathNode(value) || !isFhirPathNode(effective) || !Object.isFrozen(value)) throw new Error('typed node');
     equal(value.type.name, 'Quantity'); equal(effective.type.name, 'dateTime');
     const quantity = value.systemValue();
     if (!(quantity instanceof Quantity) || !(quantity.value instanceof Decimal)) throw new Error('typed quantity identity');
@@ -295,7 +296,7 @@ export async function check() {
   writeFileSync(
     join(consumer, 'types.mts'),
     `
-import { compile, evaluate, evaluateAsync, Quantity, type CompileOptions, type EvaluationHooks, type FhirPathNode, type FhirPathValue, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
+import { compile, evaluate, evaluateAsync, isFhirPathNode, type CompileOptions, type EvaluationHooks, type FhirPathNode, type FhirPathValue, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -315,12 +316,9 @@ const typedResults: FhirPathValue[][] = models.map((model) =>
   evaluate({resourceType: 'Patient', id: 'p1'}, 'Patient.id', {model, output: 'typed'}));
 const typedAsync: Promise<FhirPathValue[]> = compile('value', {model: r5}).evaluateAsync(null, {output: 'typed'});
 function typeOf(value: FhirPathValue): string | undefined {
-  if (typeof value !== 'object' || value instanceof Quantity) return undefined;
-  if ('systemValue' in value) {
-    const node: FhirPathNode = value;
-    return node.type?.name;
-  }
-  return undefined;
+  if (!isFhirPathNode(value)) return undefined;
+  const node: FhirPathNode = value;
+  return node.type?.name;
 }
 // @ts-expect-error the regex hook is synchronous
 evaluate(null, '1', {hooks: {regex: async () => /x/}});

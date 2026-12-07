@@ -3,6 +3,13 @@ import { datePrecisionOf } from './calendar.ts';
 import { formatDatePart } from './format.ts';
 import type { DatePrecision } from './precision.ts';
 
+/**
+ * Passed by the factories to the constructor. TypeScript's `private` does not stop JavaScript code
+ * from calling `new DateValue(…)`, so the constructor rejects a call without it and every
+ * `DateValue` stays valid.
+ */
+const CREATE: unique symbol = Symbol('DateValue.create');
+
 /** The components of a {@link DateValue}. A component may only be present if the coarser ones are. */
 export interface DateFields {
   readonly year: number;
@@ -26,7 +33,13 @@ export class DateValue {
   /** The finest component the value has. */
   readonly precision: DatePrecision;
 
-  private constructor(fields: DateFields, precision: DatePrecision) {
+  private constructor(fields: DateFields, precision: DatePrecision, token: typeof CREATE) {
+    if (token !== CREATE) {
+      throw new FhirPathEvaluationError(
+        'eval/invalid-argument',
+        'Use DateValue.create() or DateValue.tryCreate() to make a DateValue',
+      );
+    }
     this.year = fields.year;
     this.month = fields.month;
     this.day = fields.day;
@@ -40,7 +53,7 @@ export class DateValue {
    */
   static tryCreate(fields: DateFields): DateValue | undefined {
     const precision = datePrecisionOf(fields.year, fields.month, fields.day);
-    return precision === undefined ? undefined : new DateValue(fields, precision);
+    return precision === undefined ? undefined : new DateValue(fields, precision, CREATE);
   }
 
   /**

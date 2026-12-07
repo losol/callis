@@ -24,6 +24,7 @@ describe('@callis/core public API', () => {
         'DateTimeValue',
         'TimeValue',
         'Quantity',
+        'isFhirPathNode',
         'MAX_DECIMAL_DIGITS',
         'minimalUnitSystem',
         'analyze',

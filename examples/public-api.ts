@@ -13,6 +13,7 @@ import {
   evaluateAsync,
   FhirPathError,
   type FhirPathValue,
+  isFhirPathNode,
   parseJson,
   Quantity,
   TimeValue,
@@ -232,6 +233,9 @@ export const weighed: FhirPathValue[] = evaluate(weight, 'Observation.value', {
 
 /** The FHIRPath type of a typed value, such as `System.Decimal` or `FHIR.Quantity`. */
 export function typeName(value: FhirPathValue): string {
+  if (isFhirPathNode(value)) {
+    return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+  }
   if (typeof value === 'boolean') return 'System.Boolean';
   if (typeof value === 'string') return 'System.String';
   if (typeof value === 'number') return 'System.Integer';
@@ -241,7 +245,7 @@ export function typeName(value: FhirPathValue): string {
   if (value instanceof DateTimeValue) return 'System.DateTime';
   if (value instanceof TimeValue) return 'System.Time';
   if (value instanceof Quantity) return 'System.Quantity';
-  return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+  return 'unknown'; // a kind that a later version adds
 }
 
 /** Keep non-expression errors distinguishable from FHIRPath diagnostics. */

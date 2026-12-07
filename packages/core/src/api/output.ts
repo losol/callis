@@ -25,12 +25,16 @@ export type OutputMode = 'plain' | 'typed';
 
 /**
  * A piece of the input in a typed result: a resource, a complex value or a FHIR primitive, with
- * its model type. Typed output returns the engine's own node, so a node can be passed back as the
- * input or a variable of another evaluation and keeps its type and the resource it came from
- * (`%resource`, `%rootResource`, `resolve()` of a contained reference).
+ * its model type. Test for one with {@link isFhirPathNode}.
  *
- * The node is immutable; treat {@link FhirPathNode.value} as read-only, like plain output's
- * objects. Its other fields are internal and may change.
+ * Typed output returns the engine's own node, frozen together with the nodes it was navigated
+ * from, so it can be passed back. As the input of another evaluation, or its `resource` option,
+ * it keeps the resource it came from for `%resource` and `%rootResource`; as the input or a
+ * variable, `resolve()` still finds the resources contained where it came from. It keeps the
+ * model type it was given, so pass it to an evaluation with the same `model`.
+ *
+ * Treat {@link FhirPathNode.value} as read-only, like plain output's objects: it is the host's
+ * JSON, by reference. The node's other own properties are internal and may change.
  */
 export interface FhirPathNode {
   /**
@@ -47,8 +51,8 @@ export interface FhirPathNode {
    */
   readonly name: string;
   /**
-   * The model type, such as `FHIR.HumanName`. `undefined` without a model, or for data the model
-   * has no type for.
+   * The model type, such as `FHIR.HumanName`. `undefined` when the node was made without a model,
+   * or for data the model has no type for.
    */
   readonly type: ModelTypeInfo | undefined;
   /**
@@ -66,7 +70,7 @@ export interface FhirPathNode {
 }
 
 /**
- * One item of a typed result ([N1 §4](https://hl7.org/fhirpath/N1/#navigation-model)):
+ * One item of a typed result ([N1 navigation model](https://hl7.org/fhirpath/N1/#navigation-model)):
  *
  * | FHIRPath value | JavaScript |
  * | --- | --- |
@@ -76,11 +80,16 @@ export interface FhirPathNode {
  * | `System.Decimal` | {@link Decimal} |
  * | `System.Date`, `System.DateTime`, `System.Time` | {@link DateValue}, {@link DateTimeValue}, {@link TimeValue} |
  * | `System.Quantity` | {@link Quantity} |
- * | anything from the input or a variable, typed by the model or not | {@link FhirPathNode} |
+ * | JSON data from the input or a variable, typed by the model or not | {@link FhirPathNode} |
  *
- * Tell them apart with `typeof` and `instanceof`; what is left is a node. Values from the input
- * stay nodes even when they are primitives, so they keep their model type and extensions; a
- * node's {@link FhirPathNode.systemValue} gives its System value.
+ * Tell them apart with `typeof`, `instanceof` and {@link isFhirPathNode}. JSON data stays a node
+ * even when it is a primitive, so it keeps its model type and extensions; a node's
+ * {@link FhirPathNode.systemValue} gives its System value. A value class or `bigint` passed as a
+ * variable comes back as itself.
+ *
+ * Later versions may add kinds, such as the type information of the STU reflection function
+ * `type()` ([T0031](https://github.com/losol/callis/blob/main/docs/tasks/T0031-stu-reflection.md)),
+ * so test for each kind positively and keep a branch for one you do not know.
  */
 export type FhirPathValue =
   | boolean
@@ -181,9 +190,23 @@ export function toPlainValue(item: Item, decimalOutput: DecimalOutput = 'number'
 }
 
 /**
+ * Whether a typed value is a node ({@link FhirPathNode}): JSON data from the input or a variable.
+ *
+ * @example
+ * for (const value of evaluate(patient, 'Patient.name', { model: r4, output: 'typed' })) {
+ *   if (isFhirPathNode(value)) console.log(value.type?.name); // 'HumanName'
+ * }
+ */
+export function isFhirPathNode(value: unknown): value is FhirPathNode {
+  return value instanceof ModelNode;
+}
+
+/**
  * The typed form of one item: the item itself, which is one of the {@link FhirPathValue} kinds.
  * Every item the engine makes is; the check guards against a function added through the internal
- * `functions` option that returns something else, so no other object reaches the caller.
+ * `functions` option that returns something else, so no other object reaches the caller. A node
+ * is frozen first, with the nodes it was navigated from, since the engine trusts a node that is
+ * passed back to it.
  *
  * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for any other item.
  */
@@ -197,9 +220,20 @@ export function toTypedValue(item: Item): FhirPathValue {
     item instanceof DateValue ||
     item instanceof DateTimeValue ||
     item instanceof TimeValue ||
-    item instanceof Quantity ||
-    item instanceof ModelNode
+    item instanceof Quantity
   ) {
+    return item;
+  }
+  if (item instanceof ModelNode) {
+    // A node is never changed after it is made, so freezing it changes nothing for the engine;
+    // its remembered System value is a private field, which freezing does not cover.
+    for (
+      let node: ModelNode | undefined = item;
+      node !== undefined && !Object.isFrozen(node);
+      node = node.parent
+    ) {
+      Object.freeze(node);
+    }
     return item;
   }
   // The message names no property of the item: it may be any host object.

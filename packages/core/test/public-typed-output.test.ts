@@ -20,6 +20,7 @@ import {
   evaluateAsync,
   type FhirPathNode,
   type FhirPathValue,
+  isFhirPathNode,
   JsonNumber,
   type ModelProvider,
   type ModelTypeInfo,
@@ -80,14 +81,7 @@ function only(values: readonly FhirPathValue[]): FhirPathValue {
 /** The single item of a typed result, which must be a node. */
 function onlyNode(values: readonly FhirPathValue[]): FhirPathNode {
   const value = only(values);
-  if (
-    typeof value !== 'object' ||
-    value instanceof Decimal ||
-    value instanceof DateValue ||
-    value instanceof DateTimeValue ||
-    value instanceof TimeValue ||
-    value instanceof Quantity
-  ) {
+  if (!isFhirPathNode(value)) {
     throw new Error(`expected a node, got ${String(value)}`);
   }
   return value;
@@ -285,6 +279,12 @@ describe('typed output', () => {
     expectTypeOf(evaluate(null, '1', either)).toEqualTypeOf<unknown[]>();
     expectTypeOf(evaluateAsync(null, '1', typed)).toEqualTypeOf<Promise<FhirPathValue[]>>();
     expectTypeOf(evaluateAsync(null, '1')).toEqualTypeOf<Promise<unknown[]>>();
+    // The return type is inferred, so the test sees what the overloads give for a union.
+    function withMode(mode: 'plain' | 'typed') {
+      return evaluate(null, '1', { output: mode });
+    }
+    expectTypeOf(withMode).returns.toEqualTypeOf<unknown[]>();
+    expectTypeOf(isFhirPathNode).guards.toEqualTypeOf<FhirPathNode>();
     const compiled: CompiledExpression = compile('1');
     expectTypeOf(compiled.evaluate(null, typed)).toEqualTypeOf<FhirPathValue[]>();
     expectTypeOf(compiled.evaluate(null)).toEqualTypeOf<unknown[]>();
@@ -300,8 +300,12 @@ describe('typed output', () => {
     await evaluateAsync(null, '1', typed);
   });
 
-  it('can be told apart with typeof and instanceof, a node being what is left', () => {
+  it('can be told apart with isFhirPathNode(), typeof and instanceof', () => {
     function describe(value: FhirPathValue): string {
+      if (isFhirPathNode(value)) {
+        expectTypeOf(value).toEqualTypeOf<FhirPathNode>();
+        return typeName(value) ?? 'untyped node';
+      }
       if (typeof value === 'boolean') return 'Boolean';
       if (typeof value === 'string') return 'String';
       if (typeof value === 'number') return 'Integer';
@@ -311,8 +315,7 @@ describe('typed output', () => {
       if (value instanceof DateTimeValue) return 'DateTime';
       if (value instanceof TimeValue) return 'Time';
       if (value instanceof Quantity) return 'Quantity';
-      expectTypeOf(value).toEqualTypeOf<FhirPathNode>();
-      return typeName(value) ?? 'untyped node';
+      return 'unknown';
     }
     expect(
       evaluate(
@@ -331,6 +334,45 @@ describe('typed output', () => {
       'Quantity',
       'FHIR.HumanName',
     ]);
+    for (const value of [1, 'a', Decimal.ONE, null, { value: 1, systemValue: () => 1 }]) {
+      expect(isFhirPathNode(value)).toBe(false);
+    }
+  });
+
+  it('freezes a node with the nodes it was reached through', () => {
+    const given = onlyNode(
+      evaluate(patient, 'Patient.name.given.first()', { ...typed, model: r4 }),
+    );
+    expect(Object.isFrozen(given)).toBe(true);
+    expect(() => {
+      (given as { value: unknown }).value = 'changed';
+    }).toThrow(TypeError);
+    expect(given.value).toBe('Peter');
+    expect(evaluate(given, '$this', { model: r4 })).toEqual(['Peter']);
+    // The host's JSON is not the node's to freeze.
+    expect(Object.isFrozen(patient.name[0])).toBe(false);
+  });
+
+  it('keeps a node usable as a variable: resolve() finds the contained resource', () => {
+    const reference = onlyNode(
+      evaluate(patient, 'Patient.managingOrganization', { ...typed, model: r4 }),
+    );
+    expect(
+      evaluate(null, '%ref.resolve().name', { model: r4, variables: { ref: reference } }),
+    ).toEqual(['Acme']);
+  });
+
+  it('keeps the model type a node was given in an evaluation with another model', () => {
+    const name = onlyNode(evaluate(patient, 'Patient.name', { ...typed, model: r4 }));
+    expect(onlyNode(evaluate(name, '$this', { ...typed, model: r5 })).type).toBe(name.type);
+    expect(onlyNode(evaluate(name, '$this', typed)).type).toBe(name.type);
+  });
+
+  it('gives the trace hook typed values in evaluateAsync() too', async () => {
+    const events: TraceEvent[] = [];
+    const hooks = { trace: async (event: TraceEvent) => void events.push(event) };
+    await evaluateAsync(null, "@2020.trace('date')", { ...typed, hooks });
+    expect(events[0]?.values[0]).toBeInstanceOf(DateValue);
   });
 });
 
@@ -354,7 +396,19 @@ describe('the value classes', () => {
     const date = DateValue.create({ year: 2020, month: 2 });
     expect(DateTimeValue.fromDate(date).toString()).toBe('2020-02');
     const fake = { ...date, month: 13 } as unknown as DateValue;
-    expect(codeOf(() => DateTimeValue.fromDate(fake))).toBe('eval/datetime-out-of-range');
+    expect(codeOf(() => DateTimeValue.fromDate(fake))).toBe('eval/invalid-argument');
+    expect(codeOf(() => DateTimeValue.fromDate(null as never))).toBe('eval/invalid-argument');
+    // `private` constructors are TypeScript only; JavaScript can still call them.
+    type Construct = new (...args: unknown[]) => unknown;
+    for (const [Class, fields, precision] of [
+      [DateValue, { year: 2020, month: 13 }, 'month'],
+      [DateTimeValue, { year: 2020, month: 1, day: 1, hour: 10, offsetMinutes: 99999 }, 'hour'],
+      [TimeValue, { hour: 25 }, 'hour'],
+    ] as const) {
+      expect(codeOf(() => new (Class as unknown as Construct)(fields, precision))).toBe(
+        'eval/invalid-argument',
+      );
+    }
     expect(codeOf(() => new Quantity(1 as never, 'mg'))).toBe('eval/invalid-argument');
     expect(codeOf(() => new Quantity(Decimal.ONE, 1 as never))).toBe('eval/invalid-argument');
     expect(new Quantity(Decimal.ONE, 'days').unit).toBe('day');

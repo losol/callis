@@ -21,13 +21,14 @@ export class Quantity {
    * stored in its singular form.
    *
    * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` when `value` is not a
-   *   {@link Decimal} or `unit` is not a string, as JavaScript callers can pass.
+   *   {@link Decimal} of this copy of `@callis/core`, or `unit` is not a string, as JavaScript
+   *   callers can pass. A unit system that returns another copy's Decimal raises this too.
    */
   constructor(value: Decimal, unit: string = '1') {
     if (!(value instanceof Decimal) || typeof unit !== 'string') {
       throw new FhirPathEvaluationError(
         'eval/invalid-argument',
-        'Expected a Quantity of a Decimal value and a string unit',
+        'Expected a Quantity of a Decimal value and a string unit; a Decimal from another copy of @callis/core, such as one a unit system returns, does not count',
       );
     }
     this.value = value;

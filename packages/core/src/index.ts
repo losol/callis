@@ -10,6 +10,7 @@
  */
 
 export type { FhirPathNode, FhirPathValue, PlainQuantity } from './api/output.ts';
+export { isFhirPathNode } from './api/output.ts';
 export type {
   AnalysisResult,
   CompiledExpression,

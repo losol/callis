@@ -36,7 +36,7 @@ import * as core from '@callis/core';
 import { ucum } from '@callis/ucum';
 assert.deepEqual(Object.keys(core).sort(), [
   'Decimal', 'MAX_DECIMAL_DIGITS', 'minimalUnitSystem', 'analyze', 'compile', 'evaluate', 'evaluateAsync', 'parseJson', 'JsonNumber',
-  'DateValue', 'DateTimeValue', 'TimeValue', 'Quantity',
+  'DateValue', 'DateTimeValue', 'TimeValue', 'Quantity', 'isFhirPathNode',
   'FhirPathError', 'FhirPathSyntaxError', 'FhirPathSemanticError', 'FhirPathEvaluationError'
 ].sort());
 const lossless = core.parseJson('{"rows": [{"value": 1.50}]}');
@@ -53,6 +53,10 @@ assert.ok(typedTime instanceof core.TimeValue);
 assert.ok(typedQuantity instanceof core.Quantity);
 assert.ok(core.evaluate(null, '@2020-01-01T10:00Z', { output: 'typed' })[0] instanceof core.DateTimeValue);
 const typedNode = core.evaluate({ rows: [{ value: 1.5 }] }, 'rows.value', { output: 'typed' })[0];
+assert.ok(core.isFhirPathNode(typedNode));
+assert.ok(!core.isFhirPathNode(typedDecimal));
+assert.ok(Object.isFrozen(typedNode));
+assert.throws(() => new core.DateValue({ year: 2020, month: 13 }, 'month'), error => error.code === 'eval/invalid-argument');
 assert.equal(typedNode.value, 1.5);
 assert.equal(typedNode.type, undefined);
 assert.ok(typedNode.systemValue() instanceof core.Decimal);
@@ -263,7 +267,7 @@ import { compile, evaluate, evaluateAsync, Decimal, minimalUnitSystem, parseJson
   type Diagnostic, type ErrorCode, type FhirPathErrorOptions, type LenientOptions,
   type CancellationSignal, type EvaluationHooks, type EvaluationLimits, type TerminologyProvider,
   type TraceEvent, type HookContext, type HookResult, type RegexMatcher, type SubsumptionOutcome,
-  type FhirPathValue, type FhirPathNode, type ModelTypeInfo, DateValue, DateTimeValue, TimeValue, Quantity,
+  type FhirPathValue, type FhirPathNode, type ModelTypeInfo, DateValue, DateTimeValue, TimeValue, Quantity, isFhirPathNode,
   type DateFields, type DateTimeFields, type TimeFields, type Precision, type DatePrecision, type TimePrecision,
 } from '@callis/core';
 const units: UnitSystem = minimalUnitSystem;
@@ -309,13 +313,16 @@ const typedRunAsync: Promise<FhirPathValue[]> = run.evaluateAsync(null, { output
 // @ts-expect-error typed results are values, not plain strings
 const notPlain: string[] = evaluate(null, '1', { output: 'typed' });
 function kind(value: FhirPathValue): string {
+  if (isFhirPathNode(value)) {
+    const node: FhirPathNode = value;
+    const type: ModelTypeInfo | undefined = node.type;
+    const system: FhirPathValue | undefined = node.systemValue();
+    return type?.name ?? String(system);
+  }
   if (typeof value !== 'object') return typeof value;
   if (value instanceof Decimal || value instanceof DateValue || value instanceof DateTimeValue
     || value instanceof TimeValue || value instanceof Quantity) return value.toString();
-  const node: FhirPathNode = value;
-  const type: ModelTypeInfo | undefined = node.type;
-  const system: FhirPathValue | undefined = node.systemValue();
-  return type?.name ?? String(system);
+  return 'unknown';
 }
 const dateFields: DateFields = { year: 2020 };
 const dateTimeFields: DateTimeFields = { year: 2020, month: 1, day: 1, hour: 10, offsetMinutes: 0 };

@@ -6,6 +6,13 @@ import { formatDatePart, formatOffset, formatTimePart } from './format.ts';
 import type { Precision } from './precision.ts';
 
 /**
+ * Passed by the factories to the constructor. TypeScript's `private` does not stop JavaScript code
+ * from calling `new DateTimeValue(…)`, so the constructor rejects a call without it and every
+ * `DateTimeValue` stays valid.
+ */
+const CREATE: unique symbol = Symbol('DateTimeValue.create');
+
+/**
  * The components of a {@link DateTimeValue}. A component may only be present if the coarser ones
  * are; time components need a full date, and an offset needs at least the hour.
  */
@@ -45,7 +52,13 @@ export class DateTimeValue {
   /** The finest component the value has. */
   readonly precision: Precision;
 
-  private constructor(fields: DateTimeFields, precision: Precision) {
+  private constructor(fields: DateTimeFields, precision: Precision, token: typeof CREATE) {
+    if (token !== CREATE) {
+      throw new FhirPathEvaluationError(
+        'eval/invalid-argument',
+        'Use DateTimeValue.create(), tryCreate() or fromDate() to make a DateTimeValue',
+      );
+    }
     this.year = fields.year;
     this.month = fields.month;
     this.day = fields.day;
@@ -74,7 +87,7 @@ export class DateTimeValue {
         fields.second !== undefined ||
         fields.millisecond !== undefined ||
         fields.offsetMinutes !== undefined;
-      return hasTimeParts ? undefined : new DateTimeValue(fields, datePrecision);
+      return hasTimeParts ? undefined : new DateTimeValue(fields, datePrecision, CREATE);
     }
     if (datePrecision !== 'day') {
       return undefined;
@@ -91,7 +104,7 @@ export class DateTimeValue {
     if (fields.offsetMinutes !== undefined && !isValidOffset(fields.offsetMinutes)) {
       return undefined;
     }
-    return new DateTimeValue(fields, timePrecision);
+    return new DateTimeValue(fields, timePrecision, CREATE);
   }
 
   /**
@@ -115,16 +128,16 @@ export class DateTimeValue {
    * The implicit Date → DateTime conversion: the same year, month and day, with no time and no
    * timezone.
    *
-   * @throws FhirPathEvaluationError `eval/datetime-out-of-range` for an object that only looks like
-   *   a {@link DateValue} and is not a valid date.
+   * @throws FhirPathEvaluationError `eval/invalid-argument` for anything but a {@link DateValue},
+   *   as JavaScript callers can pass.
    * @see https://hl7.org/fhirpath/N1/#conversion
    */
   static fromDate(date: DateValue): DateTimeValue {
-    // A DateValue is valid by construction; anything else that a caller passes is checked.
-    const { year, month, day } = date;
-    return date instanceof DateValue
-      ? new DateTimeValue(date, date.precision)
-      : DateTimeValue.create({ year, month, day });
+    // A DateValue is valid by construction, so its fields need no check.
+    if (!(date instanceof DateValue)) {
+      throw new FhirPathEvaluationError('eval/invalid-argument', 'Expected a DateValue');
+    }
+    return new DateTimeValue(date, date.precision, CREATE);
   }
 
   /**

@@ -115,7 +115,8 @@ export interface EvaluateOptions {
    *   `DateValue`, `DateTimeValue`, `TimeValue` and `Quantity` objects, and input data as nodes
    *   with their model type ({@link FhirPathNode}). They are not JSON: use plain output for that.
    *
-   * The values the `trace` hook gets follow the same option.
+   * The values the `trace` hook gets follow the same option. Like every option, it is read from
+   * the options object's own properties.
    * @see https://github.com/losol/callis/blob/main/docs/guide.md#output-modes
    */
   readonly output?: 'plain' | 'typed';
@@ -169,6 +170,9 @@ export interface EvaluateOptions {
 /**
  * A reusable expression with no retained per-evaluation state, so it can be evaluated any number
  * of times, also by overlapping `evaluateAsync()` calls.
+ *
+ * {@link compile} makes it; it is not for hosts to implement, since later versions add members
+ * and overloads to it, as the planned `ast` property.
  */
 export interface CompiledExpression {
   /** The original FHIRPath source text. */

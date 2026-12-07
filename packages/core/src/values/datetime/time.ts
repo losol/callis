@@ -3,6 +3,13 @@ import { timePrecisionOf } from './calendar.ts';
 import { formatTimePart } from './format.ts';
 import type { TimePrecision } from './precision.ts';
 
+/**
+ * Passed by the factories to the constructor. TypeScript's `private` does not stop JavaScript code
+ * from calling `new TimeValue(…)`, so the constructor rejects a call without it and every
+ * `TimeValue` stays valid.
+ */
+const CREATE: unique symbol = Symbol('TimeValue.create');
+
 /** The components of a {@link TimeValue}. A component may only be present if the coarser ones are. */
 export interface TimeFields {
   readonly hour: number;
@@ -30,7 +37,13 @@ export class TimeValue {
   /** The finest component the value has. */
   readonly precision: TimePrecision;
 
-  private constructor(fields: TimeFields, precision: TimePrecision) {
+  private constructor(fields: TimeFields, precision: TimePrecision, token: typeof CREATE) {
+    if (token !== CREATE) {
+      throw new FhirPathEvaluationError(
+        'eval/invalid-argument',
+        'Use TimeValue.create() or TimeValue.tryCreate() to make a TimeValue',
+      );
+    }
     this.hour = fields.hour;
     this.minute = fields.minute;
     this.second = fields.second;
@@ -50,7 +63,7 @@ export class TimeValue {
       fields.second,
       fields.millisecond,
     );
-    return precision === undefined ? undefined : new TimeValue(fields, precision);
+    return precision === undefined ? undefined : new TimeValue(fields, precision, CREATE);
   }
 
   /**

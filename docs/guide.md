@@ -290,10 +290,19 @@ Plain output, the default, is for JSON and display. `output: 'typed'` returns th
 | `Decimal` | `Decimal`, exact, with its scale |
 | `Date`, `DateTime`, `Time` | `DateValue`, `DateTimeValue`, `TimeValue`, with their precision and offset |
 | `Quantity` | `Quantity`, a `Decimal` value and a unit |
-| anything from the input or a variable | a node (`FhirPathNode`), with its model type |
+| JSON data from the input or a variable | a node (`FhirPathNode`), with its model type |
 
 ```ts
-import { DateTimeValue, DateValue, Decimal, evaluate, type FhirPathValue, Quantity, TimeValue } from '@callis/core';
+import {
+  DateTimeValue,
+  DateValue,
+  Decimal,
+  evaluate,
+  type FhirPathValue,
+  isFhirPathNode,
+  Quantity,
+  TimeValue,
+} from '@callis/core';
 import { r4 } from '@callis/fhir-r4';
 
 export const exact: FhirPathValue[] = evaluate(null, "1.50 | @2020-02 | 3 'mg'", {
@@ -306,6 +315,9 @@ export const weighed: FhirPathValue[] = evaluate(weight, 'Observation.value', {
 
 /** The FHIRPath type of a typed value, such as `System.Decimal` or `FHIR.Quantity`. */
 export function typeName(value: FhirPathValue): string {
+  if (isFhirPathNode(value)) {
+    return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+  }
   if (typeof value === 'boolean') return 'System.Boolean';
   if (typeof value === 'string') return 'System.String';
   if (typeof value === 'number') return 'System.Integer';
@@ -315,17 +327,17 @@ export function typeName(value: FhirPathValue): string {
   if (value instanceof DateTimeValue) return 'System.DateTime';
   if (value instanceof TimeValue) return 'System.Time';
   if (value instanceof Quantity) return 'System.Quantity';
-  return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+  return 'unknown'; // a kind that a later version adds
 }
 ```
 
-`exact.map(typeName)` is `['System.Decimal', 'System.Date', 'System.Quantity']`, and `String(exact[0])` is `'1.50'`: the Decimal keeps its trailing zero, the Date its month precision. `weighed.map(typeName)` is `['FHIR.Quantity']`. Tell the values apart with `typeof` and `instanceof`, as `typeName()` does; what is left is a node, and TypeScript narrows it to `FhirPathNode`.
+`exact.map(typeName)` is `['System.Decimal', 'System.Date', 'System.Quantity']`, and `String(exact[0])` is `'1.50'`: the Decimal keeps its trailing zero, the Date its month precision. `weighed.map(typeName)` is `['FHIR.Quantity']`. Tell the values apart with `isFhirPathNode()`, `typeof` and `instanceof`, as `typeName()` does, and keep a branch for a kind you do not know: later versions may add one, such as the type information that the STU function `type()` returns ([T0031](tasks/T0031-stu-reflection.md)).
 
-A node is a piece of the input: a resource, a complex value or a FHIR primitive. Its `value` is the JSON it holds, by reference, `type` its model type (`undefined` without a model), `name` the element it was reached by, and `primitiveElement` the `_name` object of a FHIR primitive, with its extensions. `systemValue()` gives the System value it converts to: `weighed[0].systemValue()` is the `Quantity` 185 `'[lb_av]'`, a FHIR `date` gives a `DateValue`, and a resource or complex value is the node itself. A primitive that has only extensions is a node whose `value` and `systemValue()` are `undefined`; plain output gives its `_name` object instead. Values from the input stay nodes even when they are primitives, so they keep their model type and extensions.
+A node is a piece of the input: a resource, a complex value or a FHIR primitive. Its `value` is the JSON it holds, by reference, `type` its model type (`undefined` without a model), `name` the element it was reached by, and `primitiveElement` the `_name` object of a FHIR primitive, with its extensions. `systemValue()` gives the System value it converts to: `weighed[0].systemValue()` is the `Quantity` 185 `'[lb_av]'`, a FHIR `date` gives a `DateValue`, and a resource or complex value is the node itself. A primitive that has only extensions is a node whose `value` and `systemValue()` are `undefined`; plain output gives its `_name` object instead. JSON data stays a node even when it is a primitive, so it keeps its model type and extensions.
 
-Typed values can be passed back. A node given as the input or a variable of another evaluation keeps its type and the resource it came from, so `%resource`, `%rootResource` and `resolve()` of a contained reference still work, and a `Decimal`, date, time or `Quantity` is used as it is. The classes are exported, so a host can also make such values for variables (`DateValue.create({ year: 2020, month: 2 })`, `new Quantity(decimal, 'mg')`).
+Typed values can be passed back. Nodes are frozen, together with the nodes they were reached through. A node given as the input of another evaluation, or as its `resource` option, keeps the resource it came from for `%resource` and `%rootResource`; as the input or a variable, `resolve()` still finds the resources contained where it came from. A node keeps the model type it was given, so pass it to an evaluation with the same `model`. A `Decimal`, date, time or `Quantity` is used as it is, and comes back as itself. The classes are exported, so a host can also make such values for variables (`DateValue.create({ year: 2020, month: 2 })`, `new Quantity(decimal, 'mg')`); their constructors and factories only make valid values.
 
-Typed values are not JSON: a `Decimal` holds a `bigint`, which `JSON.stringify()` rejects. Use plain output with `decimalOutput: 'string'` for exact JSON. `decimalOutput` applies to plain output only and raises `eval/invalid-argument` together with `output: 'typed'`. The values the `trace` hook gets follow the `output` option. `evaluateAsync()` and both methods of a compiled expression take the option too, and their TypeScript return type follows it.
+Typed values are not all JSON: a `Decimal`, and so a `Quantity`, holds a `bigint`, which `JSON.stringify()` rejects, and a node is not its JSON. Use plain output with `decimalOutput: 'string'` for exact JSON. `decimalOutput` applies to plain output only and raises `eval/invalid-argument` together with `output: 'typed'`. The values the `trace` hook gets follow the `output` option. `evaluateAsync()` and both methods of a compiled expression take the option too, and their TypeScript return type follows it.
 
 ## Current support and deferred API
 
