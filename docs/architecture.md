@@ -105,7 +105,7 @@ flowchart LR
 | Analyzer (optional) | Semantic checks and type inference, given a model and input type. Never changes the AST. | [T0024](tasks/T0024-static-analysis.md) |
 | Compiler | AST to a tree of closures. Functions, type specifiers and literals are resolved once. | [T0008](tasks/T0008-compiler-evaluator.md) |
 | Runtime | Evaluates the closure tree. Reentrant and safe for concurrent async evaluations. | [T0008](tasks/T0008-compiler-evaluator.md), [T0021](tasks/T0021-hooks-async.md) |
-| Output adapter | Converts internal values to plain JSON-friendly values or typed values. | [T0025](tasks/T0025-public-api-release.md), [T0038](tasks/T0038-public-api-completion.md) |
+| Output adapter | Converts internal values to plain JSON-friendly values or typed values. | [T0025](tasks/T0025-public-api-release.md), [T0038d](tasks/T0038d-public-typed-output.md) |
 
 Everything up to and including the compiler is pure and deterministic. The AST is plain, JSON-serializable data, so tools such as formatters and editor integrations can use it directly.
 
@@ -155,7 +155,7 @@ names.evaluate(patient);
 const exact = evaluate({}, '1.234', { decimalOutput: 'string' });
 ```
 
-T0025 delivered this surface, and later increments add functions and `parseJson()`; the [guide](guide.md) lists what is supported now. It exposes only implemented capabilities, preserves the existing exported provider/unit contracts and provides plain JSON-friendly results plus stable public errors. Analysis, strict mode and the model options ([guide](guide.md#fhir-models)) are public too, and so are async evaluation, the host hooks, the signal, the clock and the limits ([guide](guide.md#async-evaluation-and-hooks)). Public parsing and AST access, typed output and compile caching remain in the [later API sketch](tasks/T0038-public-api-completion.md#public-api-sketch), split into tasks under [T0038](tasks/T0038-public-api-completion.md#split); their presence in the pipeline describes the target architecture, not current release support. Errors are described in [T0000](tasks/T0000-scaffold.md#errors-and-diagnostics).
+T0025 delivered this surface, and later increments add functions and `parseJson()`; the [guide](guide.md) lists what is supported now. It exposes only implemented capabilities, preserves the existing exported provider/unit contracts and provides plain JSON-friendly results plus stable public errors. Analysis, strict mode and the model options ([guide](guide.md#fhir-models)) are public too, and so are async evaluation, the host hooks, the signal, the clock and the limits ([guide](guide.md#async-evaluation-and-hooks)), and typed output with the value classes ([guide](guide.md#output-modes)). Public parsing and AST access and compile caching remain in the [later API sketch](tasks/T0038-public-api-completion.md#public-api-sketch), split into tasks under [T0038](tasks/T0038-public-api-completion.md#split); their presence in the pipeline describes the target architecture, not current release support. Errors are described in [T0000](tasks/T0000-scaffold.md#errors-and-diagnostics).
 
 The first 0.1 release, published on 2026-11-06 with five packages, followed the minimal API and [simple playground](tasks/T0036-playground.md), with support, limitations and conformance documented in [T0037](tasks/T0037-first-release-readiness.md). Later 0.x releases advance toward full phase 1 without changing its specification baseline. The scope and criteria for 1.0 remain open.
 

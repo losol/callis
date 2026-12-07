@@ -24,7 +24,7 @@ export const given: unknown[] = evaluate(patient, 'Patient.name.given');
 export const firstGiven: unknown[] = compile('name.given[0]').evaluate(patient);
 ```
 
-Results are plain arrays (`['Ada', 'Mina']` and `['Ada']` here). Decimal output defaults to potentially lossy numbers. Use `decimalOutput: 'string'` for exact evaluator Decimal and Quantity magnitudes; it cannot restore digits already lost in input numbers. Errors extend `FhirPathError` and throw synchronously. See the [public API guide](https://github.com/losol/callis/blob/main/docs/guide.md) for options, errors, supported functions and deferred capabilities.
+Results are plain arrays (`['Ada', 'Mina']` and `['Ada']` here). Decimal output defaults to potentially lossy numbers. Use `decimalOutput: 'string'` for exact evaluator Decimal and Quantity magnitudes; it cannot restore digits already lost in input numbers. `output: 'typed'` returns the FHIRPath values themselves (`Decimal`, `DateValue`, `DateTimeValue`, `TimeValue`, `Quantity`, and nodes with their model type) without loss ([output modes](https://github.com/losol/callis/blob/main/docs/guide.md#output-modes)). Errors extend `FhirPathError` and throw synchronously. See the [public API guide](https://github.com/losol/callis/blob/main/docs/guide.md) for options, errors, supported functions and deferred capabilities.
 
 ## Filtering and existence increment
 

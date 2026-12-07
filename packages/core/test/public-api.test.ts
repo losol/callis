@@ -121,9 +121,10 @@ describe('public synchronous model-less API', () => {
     }
   });
 
-  // The model options are in public-model-options.test.ts, and hooks, now and limits in
-  // public-async-hooks.test.ts; functions waits for #222.
-  it.each(['functions', 'cache', 'output', 'knownVariables'])(
+  // The model options are in public-model-options.test.ts, hooks, now and limits in
+  // public-async-hooks.test.ts, and output in public-typed-output.test.ts; functions waits for
+  // T0045 (#235).
+  it.each(['functions', 'cache', 'knownVariables'])(
     'rejects deferred %s options rather than silently ignoring them',
     async (key) => {
       const options = { [key]: undefined };
@@ -261,6 +262,7 @@ describe('public synchronous model-less API', () => {
       | 'resource'
       | 'rootResource'
       | 'timezoneOffset'
+      | 'output'
       | 'decimalOutput'
       | 'hooks'
       | 'signal'

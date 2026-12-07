@@ -1,12 +1,35 @@
-import type { Decimal } from '../decimal/decimal.ts';
+import { FhirPathEvaluationError } from '../../errors/fhirpath-error.ts';
+import { Decimal } from '../decimal/decimal.ts';
 import { CALENDAR_UNITS, normalizeCalendarUnit } from './calendar-units.ts';
 
-/** Immutable System.Quantity. Unit validity is deliberately delegated to a UnitSystem. */
+/**
+ * Immutable `System.Quantity`: a Decimal value and a unit, a UCUM code or a calendar duration
+ * keyword ([N1 §2.1.4](https://hl7.org/fhirpath/N1/#quantity)). Unit validity is deliberately
+ * delegated to the unit system (`UnitSystem`).
+ */
 export class Quantity {
+  /** The value, exact. */
   readonly value: Decimal;
+  /**
+   * The unit: a UCUM code (`mg`, `[lb_av]`, `1` for a unitless quantity) or a calendar duration
+   * keyword in its singular form (`year`, `week`, `day`, …).
+   */
   readonly unit: string;
 
+  /**
+   * A quantity of `value` in `unit`, `'1'` by default. A plural calendar keyword (`days`) is
+   * stored in its singular form.
+   *
+   * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` when `value` is not a
+   *   {@link Decimal} or `unit` is not a string, as JavaScript callers can pass.
+   */
   constructor(value: Decimal, unit: string = '1') {
+    if (!(value instanceof Decimal) || typeof unit !== 'string') {
+      throw new FhirPathEvaluationError(
+        'eval/invalid-argument',
+        'Expected a Quantity of a Decimal value and a string unit',
+      );
+    }
     this.value = value;
     this.unit = normalizeCalendarUnit(unit);
     Object.freeze(this);

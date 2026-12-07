@@ -115,10 +115,16 @@ export class DateTimeValue {
    * The implicit Date → DateTime conversion: the same year, month and day, with no time and no
    * timezone.
    *
+   * @throws FhirPathEvaluationError `eval/datetime-out-of-range` for an object that only looks like
+   *   a {@link DateValue} and is not a valid date.
    * @see https://hl7.org/fhirpath/N1/#conversion
    */
   static fromDate(date: DateValue): DateTimeValue {
-    return new DateTimeValue(date, date.precision);
+    // A DateValue is valid by construction; anything else that a caller passes is checked.
+    const { year, month, day } = date;
+    return date instanceof DateValue
+      ? new DateTimeValue(date, date.precision)
+      : DateTimeValue.create({ year, month, day });
   }
 
   /**

@@ -27,7 +27,8 @@ These return `['Ada', 'Mina']` and `['Ada']`. Every evaluation returns a fresh a
 | `resource?: unknown` | each evaluation | The value of `%resource`, converted like a variable; `null` and `[]` make it empty. By default `%resource` is the input. |
 | `rootResource?: unknown` | each evaluation | The value of `%rootResource`, converted like a variable. By default it is `%resource`. `resolve()` looks up contained references (`#id`) in it. |
 | `timezoneOffset?: number \| 'local'` | each evaluation | Whole minutes east of UTC within ±840; defaults to UTC. `'local'` reads the host's current offset and is host/time dependent. |
-| `decimalOutput?: 'number' \| 'string'` | each evaluation | Decimal and Quantity magnitude rendering; defaults to potentially lossy JavaScript numbers. |
+| `output?: 'plain' \| 'typed'` | each evaluation | `'plain'`, the default, gives JSON-friendly values; `'typed'` gives the FHIRPath values themselves ([output modes](#output-modes)). |
+| `decimalOutput?: 'number' \| 'string'` | each evaluation | In plain output, Decimal and Quantity magnitude rendering; defaults to potentially lossy JavaScript numbers. Rejected with `output: 'typed'`. |
 | `hooks?: EvaluationHooks` | each evaluation | Host functions for `resolve()`, terminology, `conformsTo()`, `htmlChecks()`, `matches()` and `replaceMatches()`, and `trace()` ([async evaluation and hooks](#async-evaluation-and-hooks)). |
 | `signal?: CancellationSignal` | each evaluation | Any `AbortSignal`; an aborted one raises `eval/aborted`. |
 | `concurrency?: number` | each evaluation | In `evaluateAsync()`, the most hook calls at once for the items of one collection; 8 by default, `Infinity` for no limit. |
@@ -38,7 +39,7 @@ These return `['Ada', 'Mina']` and `['Ada']`. Every evaluation returns a fresh a
 export const variable: unknown[] = compile('%value').evaluate(null, { variables: { value: 'hello' } });
 ```
 
-Results use the existing plain output adapter: booleans, strings and Integers are JavaScript primitives; Decimal becomes a number or exact string; Date, DateTime and Time become FHIR strings without `@`; Quantity becomes `{ value, unit, system?, code? }`. UCUM quantities include `system: 'http://unitsofmeasure.org'` and `code`; calendar durations omit them. Input objects come back by reference, without internal navigation/provenance wrappers. Treat returned objects as read-only. The `unknown[]` return type reflects arbitrary input object shapes; `PlainQuantity` describes rendered evaluator quantities.
+By default results are plain values: booleans, strings and Integers are JavaScript primitives; Decimal becomes a number or exact string; Date, DateTime and Time become FHIR strings without `@`; Quantity becomes `{ value, unit, system?, code? }`. UCUM quantities include `system: 'http://unitsofmeasure.org'` and `code`; calendar durations omit them. Input objects come back by reference, without internal navigation/provenance wrappers. Treat returned objects as read-only. The `unknown[]` return type reflects arbitrary input object shapes; `PlainQuantity` describes rendered evaluator quantities. For the values without loss, with their FHIRPath types, use `output: 'typed'` ([output modes](#output-modes)).
 
 ## Exact Decimal rendering
 
@@ -278,6 +279,54 @@ export function limitCode(): string {
 
 These give `['2026-01-02']`, `'eval/aborted'` and `'eval/limit-exceeded'`: the hook call has started when the signal is aborted, and the evaluation stops when its answer arrives.
 
+## Output modes
+
+Plain output, the default, is for JSON and display. `output: 'typed'` returns the FHIRPath values themselves, without loss, typed as `FhirPathValue[]` ([T0038d](tasks/T0038d-public-typed-output.md)):
+
+| FHIRPath value | Typed output |
+| --- | --- |
+| `Boolean`, `String` | `boolean`, `string` |
+| `Integer`, computed by the expression | `number` |
+| `Decimal` | `Decimal`, exact, with its scale |
+| `Date`, `DateTime`, `Time` | `DateValue`, `DateTimeValue`, `TimeValue`, with their precision and offset |
+| `Quantity` | `Quantity`, a `Decimal` value and a unit |
+| anything from the input or a variable | a node (`FhirPathNode`), with its model type |
+
+```ts
+import { DateTimeValue, DateValue, Decimal, evaluate, type FhirPathValue, Quantity, TimeValue } from '@callis/core';
+import { r4 } from '@callis/fhir-r4';
+
+export const exact: FhirPathValue[] = evaluate(null, "1.50 | @2020-02 | 3 'mg'", {
+  output: 'typed',
+});
+export const weighed: FhirPathValue[] = evaluate(weight, 'Observation.value', {
+  model: r4,
+  output: 'typed',
+});
+
+/** The FHIRPath type of a typed value, such as `System.Decimal` or `FHIR.Quantity`. */
+export function typeName(value: FhirPathValue): string {
+  if (typeof value === 'boolean') return 'System.Boolean';
+  if (typeof value === 'string') return 'System.String';
+  if (typeof value === 'number') return 'System.Integer';
+  if (typeof value === 'bigint') return 'System.Long';
+  if (value instanceof Decimal) return 'System.Decimal';
+  if (value instanceof DateValue) return 'System.Date';
+  if (value instanceof DateTimeValue) return 'System.DateTime';
+  if (value instanceof TimeValue) return 'System.Time';
+  if (value instanceof Quantity) return 'System.Quantity';
+  return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+}
+```
+
+`exact.map(typeName)` is `['System.Decimal', 'System.Date', 'System.Quantity']`, and `String(exact[0])` is `'1.50'`: the Decimal keeps its trailing zero, the Date its month precision. `weighed.map(typeName)` is `['FHIR.Quantity']`. Tell the values apart with `typeof` and `instanceof`, as `typeName()` does; what is left is a node, and TypeScript narrows it to `FhirPathNode`.
+
+A node is a piece of the input: a resource, a complex value or a FHIR primitive. Its `value` is the JSON it holds, by reference, `type` its model type (`undefined` without a model), `name` the element it was reached by, and `primitiveElement` the `_name` object of a FHIR primitive, with its extensions. `systemValue()` gives the System value it converts to: `weighed[0].systemValue()` is the `Quantity` 185 `'[lb_av]'`, a FHIR `date` gives a `DateValue`, and a resource or complex value is the node itself. A primitive that has only extensions is a node whose `value` and `systemValue()` are `undefined`; plain output gives its `_name` object instead. Values from the input stay nodes even when they are primitives, so they keep their model type and extensions.
+
+Typed values can be passed back. A node given as the input or a variable of another evaluation keeps its type and the resource it came from, so `%resource`, `%rootResource` and `resolve()` of a contained reference still work, and a `Decimal`, date, time or `Quantity` is used as it is. The classes are exported, so a host can also make such values for variables (`DateValue.create({ year: 2020, month: 2 })`, `new Quantity(decimal, 'mg')`).
+
+Typed values are not JSON: a `Decimal` holds a `bigint`, which `JSON.stringify()` rejects. Use plain output with `decimalOutput: 'string'` for exact JSON. `decimalOutput` applies to plain output only and raises `eval/invalid-argument` together with `output: 'typed'`. The values the `trace` hook gets follow the `output` option. `evaluateAsync()` and both methods of a compiled expression take the option too, and their TypeScript return type follows it.
+
 ## Current support and deferred API
 
 Paths, on plain JSON or with a [FHIR model](#fhir-models), literals, indexing, Boolean logic, unary polarity and type operations are available. The built-in functions are `not`, `is`, `as`, `where`, `select`, `repeat`, `ofType`, `exists`, `count`, `empty`, `all`, `allTrue`, `anyTrue`, `allFalse`, `anyFalse`, `subsetOf`, `supersetOf`, `distinct`, `isDistinct`, `first`, `single`, `last`, `tail`, `skip`, `take`, `intersect`, `exclude`, `union`, `combine`, `children`, `descendants`, `trace`, `now`, `today`, `timeOfDay`, `iif`, `toX()` and `convertsToX()` for Boolean, Integer, Decimal, Date, DateTime, Time, String and Quantity, the string functions and the FHIR functions below. Arithmetic, comparisons, equality/equivalence, membership, union and string concatenation operators from T0010 are implemented. Other standard functions are still incremental work; an unavailable function such as `aggregate()` raises `semantic/unknown-function`, rather than pretending to evaluate it.
@@ -374,7 +423,7 @@ export const containerReference: unknown[] = evaluate(
 
 These give `['Acme']` and `['#o1']`. `%resource` and `%rootResource` are the input unless the `resource` and `rootResource` options say otherwise, as in the second example, which evaluates a contained resource on its own. `hasValue()` is true for a single item with a primitive value and false otherwise. Without a model, `extension()` finds the extensions of resources and complex values, but not those of a primitive, which sit in its `_name` object; with the `model` option it finds those too ([FHIR models](#fhir-models)). `memberOf()`, `subsumes()`, `subsumedBy()`, `conformsTo()` and `htmlChecks()` answer through the host's hooks, and give empty without them; `resolve()` asks its hook for a reference that is not in the data ([async evaluation and hooks](#async-evaluation-and-hooks)). The interpretations behind these are in the [spec notes](spec-notes.md#fhir-functions).
 
-The public surface has no parser, AST input/property, typed output mode, custom function registry ([T0045](tasks/T0045-public-custom-functions.md)) or cache; the analyzer, the strict option, the model options, async evaluation and the hooks are described above. Unsupported option keys raise `eval/invalid-argument`. The existing `Decimal`, `UnitSystem`, `minimalUnitSystem` and `ModelProvider` exports remain available to provider packages. The remaining options arrive with the [T0038](tasks/T0038-public-api-completion.md#split) tasks, except the custom function registry, which waits for T0045.
+The public surface has no parser, AST input/property, custom function registry ([T0045](tasks/T0045-public-custom-functions.md)) or cache; the analyzer, the strict option, the model options, async evaluation, the hooks and the output modes are described above. Unsupported option keys raise `eval/invalid-argument`. The existing `Decimal`, `UnitSystem`, `minimalUnitSystem` and `ModelProvider` exports remain available to provider packages. The remaining options arrive with the [T0038](tasks/T0038-public-api-completion.md#split) tasks, except the custom function registry, which waits for T0045.
 
 The examples are executed by the public documentation tests. Handwritten TSDoc and this small guide describe the initial API; a generated API reference is deferred with the expanded API.
 

@@ -2,14 +2,14 @@
  * Public API of `@callis/core`.
  *
  * Evaluation and analysis of plain JSON or with a data model, synchronous or asynchronous with
- * host hooks, bounded by limits; plain result values, errors, lossless JSON input, and the
+ * host hooks, bounded by limits; plain or typed result values, errors, lossless JSON input, and the
  * contracts used by model and unit-provider packages and by hosts. Internal modules are imported
  * directly, never through here.
  *
  * @packageDocumentation
  */
 
-export type { PlainQuantity } from './api/output.ts';
+export type { FhirPathNode, FhirPathValue, PlainQuantity } from './api/output.ts';
 export type {
   AnalysisResult,
   CompiledExpression,
@@ -61,7 +61,16 @@ export type {
   TraceEvent,
 } from './runtime/hooks.ts';
 export type { SystemTypeName } from './types/system-types.ts';
+// The values of typed output (T0038d), which hosts can also pass as variables.
+export type { DateFields } from './values/datetime/date.ts';
+export { DateValue } from './values/datetime/date.ts';
+export type { DateTimeFields } from './values/datetime/datetime.ts';
+export { DateTimeValue } from './values/datetime/datetime.ts';
+export type { DatePrecision, Precision, TimePrecision } from './values/datetime/precision.ts';
+export type { TimeFields } from './values/datetime/time.ts';
+export { TimeValue } from './values/datetime/time.ts';
 export { Decimal, MAX_DECIMAL_DIGITS } from './values/decimal/decimal.ts';
+export { Quantity } from './values/quantity/quantity.ts';
 export type {
   ParsedUnit,
   UnitConversionOptions,

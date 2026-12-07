@@ -4,7 +4,7 @@ import { ModelNode } from '../model/model-node.ts';
 import { parseTemporalLiteral } from '../values/datetime/parse.ts';
 import { Decimal, MAX_DECIMAL_DIGITS } from '../values/decimal/decimal.ts';
 import { Quantity } from '../values/quantity/quantity.ts';
-import { toOutput, toPlainValue } from './output.ts';
+import { toOutput, toPlainValue, toTypedValue } from './output.ts';
 
 function temporal(literal: string) {
   const value = parseTemporalLiteral(literal);
@@ -89,6 +89,33 @@ describe('typed output', () => {
     expect(output).toEqual([node, Decimal.ONE]);
     expect(output).not.toBe(items);
     expect(output[0]).toBe(node);
+  });
+
+  it('keeps every kind of FHIRPath value, a Long too', () => {
+    const items = [
+      true,
+      'a',
+      1,
+      2n,
+      Decimal.ONE,
+      temporal('@2015-02-04'),
+      temporal('@2015-02-04T14:34'),
+      temporal('@T14:34'),
+      new Quantity(Decimal.ONE, 'mg'),
+    ];
+    expect(toOutput(items, { output: 'typed' })).toEqual(items);
+  });
+
+  // docs/tasks/T0038d-public-typed-output.md: no other object reaches the caller.
+  it('raises eval/invalid-argument for an item that is no FHIRPath value', () => {
+    // As a function added through the internal functions option could return.
+    const stray: object = { secret: 1 };
+    expect(() => toTypedValue(stray)).toThrow(
+      expect.objectContaining({ code: 'eval/invalid-argument' }),
+    );
+    expect(() => toOutput([Decimal.ONE, stray], { output: 'typed' })).toThrow(
+      expect.objectContaining({ code: 'eval/invalid-argument' }),
+    );
   });
 });
 
