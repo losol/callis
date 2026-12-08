@@ -1,10 +1,14 @@
 /**
- * The public facade: it validates the options and passes them to the internal API, for
- * synchronous evaluation with `evaluate()` and asynchronous evaluation with `evaluateAsync()`.
- * Internal consumers use api/compile.ts directly.
+ * The public facade: it validates the options and passes them to the internal API, for parsing
+ * with `parse()`, analysis with `analyze()`, compilation with `compile()`, and synchronous and
+ * asynchronous evaluation with `evaluate()` and `evaluateAsync()`, optionally through a compile
+ * cache. Internal consumers use api/compile.ts directly.
  */
-import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
+import { describeValue } from '../errors/describe-value.ts';
+import { FhirPathEvaluationError, FhirPathSyntaxError } from '../errors/fhirpath-error.ts';
 import type { ModelProvider } from '../model/model-provider.ts';
+import type { ExpressionNode } from '../parser/ast.ts';
+import { MAX_NESTING_DEPTH, type ParseOptions, parse as parseText } from '../parser/parser.ts';
 import type { CancellationSignal } from '../runtime/cancellation.ts';
 import type { EvaluationHooks } from '../runtime/hooks.ts';
 import { requireSync } from '../runtime/maybe-promise.ts';
@@ -12,15 +16,29 @@ import type { UnitSystem } from '../values/quantity/unit-system.ts';
 import {
   type AnalysisResult,
   analyze as analyzeInternal,
-  compile as compileInternal,
+  analyzeTree,
+  compileTree,
   type EvaluationLimits,
+  type CompiledExpression as InternalCompiledExpression,
   type CompileOptions as InternalCompileOptions,
   type EvaluateOptions as InternalEvaluateOptions,
   type LenientOptions,
+  syntaxDiagnostic,
 } from './compile.ts';
+import {
+  type CompileCache,
+  type CompileKey,
+  compileCached,
+  isCompileCache,
+  makeCompileCache,
+} from './compile-cache.ts';
 import type { FhirPathNode, FhirPathValue, PlainQuantity } from './output.ts';
+import { PrivateState } from './private-state.ts';
+import { openTree, type SealedTree, sealTree } from './sealed-tree.ts';
 
+export type { ParseOptions } from '../parser/parser.ts';
 export type { AnalysisResult, EvaluationLimits, LenientOptions } from './compile.ts';
+export type { CompileCache } from './compile-cache.ts';
 
 /** Options fixed for the lifetime of a compiled expression. */
 export interface CompileOptions {
@@ -77,6 +95,41 @@ export interface CompileOptions {
    * It changes what compiles, never what an expression evaluates to. Off by default.
    */
   readonly strict?: boolean;
+  /**
+   * The names, without `%`, of the variables that the evaluations supply with the `variables`
+   * option. With them, analysis reports any other `%name` when the expression is compiled, as
+   * `semantic/undefined-variable`, rather than evaluation raising `eval/undefined-variable` when
+   * it reaches the variable. The environment variables are always known and need not be listed:
+   * `%context`, `%ucum`, `%resource`, `%rootResource`, `%sct`, `%loinc`, `` %`vs-[name]` `` and
+   * `` %`ext-[name]` ``. An empty array allows only those. Without the option, variables are
+   * checked when they are evaluated. It does not check what the evaluations supply: a listed
+   * variable that one leaves out still raises `eval/undefined-variable` when it is evaluated.
+   * @see https://hl7.org/fhirpath/N1/#environment-variables
+   * @example
+   * compile('%threshold < value', { knownVariables: ['threshold'] }); // compiles
+   * compile('%treshold < value', { knownVariables: ['threshold'] }); // semantic/undefined-variable
+   */
+  readonly knownVariables?: readonly string[];
+}
+
+/** The option that `evaluate()` and `evaluateAsync()` take with an expression text. */
+export interface CacheOptions {
+  /**
+   * A compile cache from {@link createCompileCache}: the expression is compiled once for its text
+   * and compile options, and the compiled expression is reused while the cache keeps it. None by
+   * default, so each call compiles. It is rejected with a compiled expression, which is compiled
+   * already.
+   */
+  readonly cache?: CompileCache;
+}
+
+/** Options of {@link createCompileCache}. */
+export interface CompileCacheOptions {
+  /**
+   * The most compiled expressions the cache keeps, forgetting the least recently used one first:
+   * a non-negative integer, 1,000 by default. 0 keeps none, which turns the cache off.
+   */
+  readonly maxSize?: number;
 }
 
 /** Options read independently for each evaluation, by `evaluate()` and `evaluateAsync()`. */
@@ -169,14 +222,24 @@ export interface EvaluateOptions {
 
 /**
  * A reusable expression with no retained per-evaluation state, so it can be evaluated any number
- * of times, also by overlapping `evaluateAsync()` calls.
+ * of times, also by overlapping `evaluateAsync()` calls. `evaluate()` and `evaluateAsync()` take
+ * it in place of an expression text.
  *
  * {@link compile} makes it; it is not for hosts to implement, since later versions add members
- * and overloads to it, as the planned `ast` property.
+ * and overloads to it, and the functions that take it accept only one that `compile()` made.
  */
 export interface CompiledExpression {
-  /** The original FHIRPath source text. */
+  /**
+   * The original FHIRPath source text. Compiled from a syntax tree, it is the text the tree was
+   * parsed from, and empty for a tree built or changed by hand, whose text is unknown.
+   */
   readonly expression: string;
+  /**
+   * The syntax tree of the expression, frozen like the result of {@link parse}:
+   * `compile(compiled.ast)` compiles it again, with the same `expression`. Compiled from a tree
+   * built by hand, it is the checked copy of that tree.
+   */
+  readonly ast: ExpressionNode;
   /**
    * Returns a fresh result array of typed values ({@link FhirPathValue}), for `output: 'typed'`.
    * @throws {@link FhirPathEvaluationError} when evaluation fails, `eval/async-in-sync` when a
@@ -211,6 +274,40 @@ export interface CompiledExpression {
 }
 
 /**
+ * Parses FHIRPath into its syntax tree, for tooling: the nodes of the expression with their
+ * source spans, UTF-16 offsets into `expression` ({@link ExpressionNode}). The tree is frozen, so
+ * nothing can change it, and it is the parser's own: {@link analyze} and {@link compile} take it
+ * in place of the text and do not parse again, and `compile(parse(text))` evaluates, fails and
+ * reports its errors as `compile(text)` does. Only the syntax is checked; names, functions, types
+ * and literal values are checked when the tree is analyzed or compiled.
+ *
+ * A tree is at most `maxDepth` levels deep, 1,000 by default: each parenthesized group and each
+ * step of a chain such as `a.b.c`, `a[0][0]` or `a and b and c` is a level, so code that walks the
+ * tree recursively cannot exhaust the call stack.
+ * @throws {@link FhirPathSyntaxError} for invalid syntax, and `syntax/nesting-limit` for a tree
+ *   deeper than `maxDepth`.
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options, and a
+ *   `maxDepth` that is not an integer from 1 to 1,000.
+ * @see https://hl7.org/fhirpath/N1/grammar.html
+ * @see https://github.com/losol/callis/blob/main/docs/guide.md#syntax-trees-and-the-compile-cache
+ * @example
+ * const ast = parse("name.where(use = 'official').given");
+ * ast.kind; // 'Member', whose target is the where() call
+ */
+export function parse(expression: string, options: ParseOptions = {}): ExpressionNode {
+  checkExpression(expression);
+  checkOptions(options, PARSE_OPTION_KEYS);
+  const maxDepth = own(options, 'maxDepth');
+  if (
+    maxDepth !== undefined &&
+    !(Number.isSafeInteger(maxDepth) && maxDepth >= 1 && maxDepth <= MAX_NESTING_DEPTH)
+  ) {
+    throw invalid(`Expected maxDepth to be an integer from 1 to ${MAX_NESTING_DEPTH}`);
+  }
+  return sealTree(parseText(expression, maxDepth === undefined ? {} : { maxDepth }), expression);
+}
+
+/**
  * Analyzes FHIRPath without compiling it, for editors and other tooling: every problem that
  * {@link compile} throws, plus warnings, as diagnostics in source order. A syntax error is a
  * diagnostic too, with its `syntax/…` code. Errors are what `compile()` rejects, including an
@@ -218,61 +315,100 @@ export interface CompiledExpression {
  * (`semantic/unknown-type` for a type in `is`, `as` or `ofType()` that does not resolve,
  * `semantic/fraction-ignored` when date/time arithmetic ignores part of a quantity) leave the
  * expression valid.
- * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options.
+ *
+ * The expression is a text or a syntax tree, as {@link parse} returns it or built by hand, which
+ * is checked like it is for `compile()`; a tree deeper than 1,000 levels gives the
+ * `syntax/nesting-limit` diagnostic.
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options, and a
+ *   value that is neither a text nor a syntax tree.
  * @example
  * analyze('@2020-01-01 + 1.5 days').diagnostics; // [{ severity: 'warning', code: 'semantic/fraction-ignored', … }]
  * analyze("1 + 'a'").diagnostics[0]?.severity;     // 'warning'
  */
-export function analyze(expression: string, options: CompileOptions = {}): AnalysisResult {
-  checkExpression(expression);
+export function analyze(
+  expression: string | ExpressionNode,
+  options: CompileOptions = {},
+): AnalysisResult {
+  checkSource(expression);
   checkOptions(options, COMPILE_OPTION_KEYS);
-  return analyzeInternal(expression, compileOptions(options));
+  const checked = compileOptions(options).options;
+  if (typeof expression === 'string') {
+    return analyzeInternal(expression, checked);
+  }
+  let tree: SealedTree;
+  try {
+    tree = openTree(expression);
+  } catch (error) {
+    if (error instanceof FhirPathSyntaxError) {
+      return { diagnostics: [syntaxDiagnostic(error)] };
+    }
+    throw error;
+  }
+  return analyzeTree(tree.root, tree.text, checked);
 }
 
 /**
- * Compiles FHIRPath for repeated synchronous evaluation, on plain JSON or with a `model`.
- * Only the currently implemented operators and built-in functions are available.
- * @throws {@link FhirPathSyntaxError} for invalid syntax.
+ * Compiles FHIRPath for repeated synchronous or asynchronous evaluation, on plain JSON or with a
+ * `model`. Only the currently implemented operators and built-in functions are available.
+ *
+ * The expression is a text or a syntax tree. A tree from {@link parse}, or the `ast` of a compiled
+ * expression, is used as it is, with the text it was parsed from. A tree built or changed by hand
+ * is checked first and copied, so a later change to it cannot reach the compiled expression: it
+ * must have the shape of {@link ExpressionNode}, with own properties only, each node an object of
+ * its own (copy a sub-tree to use it twice), no deeper than 1,000 levels, and literals whose `raw`
+ * text is the literal. Its text is unknown, so `expression` is empty and its errors give the
+ * offsets of its spans on line 1.
+ * @throws {@link FhirPathSyntaxError} for invalid syntax, and `syntax/nesting-limit` for a tree
+ *   deeper than 1,000 levels, before anything walks it recursively.
  * @throws {@link FhirPathSemanticError} for what static analysis rejects, with every diagnostic
  *   in `diagnostics`: an unknown function, a wrong number of arguments, a type argument that is
  *   not a type name, operands or arguments of a type the operator or function never accepts
  *   (`1 + 'a'`), with `model` and `inputType` an element the input type does not have or an
- *   input type the model does not define, and in strict mode the unsafe uses of N1 §11.
- * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options.
+ *   input type the model does not define, with `knownVariables` a variable that is not defined,
+ *   and in strict mode the unsafe uses of N1 §11.
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options, and a
+ *   value that is neither a text nor a syntax tree.
  * @example
  * const names = compile('Patient.name.given');
  * names.evaluate({ resourceType: 'Patient', name: [{ given: ['Ada'] }] }); // ['Ada']
  */
-export function compile(expression: string, options: CompileOptions = {}): CompiledExpression {
-  checkExpression(expression);
+export function compile(
+  expression: string | ExpressionNode,
+  options: CompileOptions = {},
+): CompiledExpression {
+  checkSource(expression);
   checkOptions(options, COMPILE_OPTION_KEYS);
-  const compiled = compileInternal(expression, compileOptions(options));
-  function evaluateCompiled(
-    input: unknown,
-    options: EvaluateOptions & { readonly output: 'typed' },
-  ): FhirPathValue[];
-  function evaluateCompiled(input: unknown, options?: EvaluateOptions): unknown[];
-  function evaluateCompiled(input: unknown, options: EvaluateOptions = {}): unknown[] {
-    checkOptions(options, EVALUATE_OPTION_KEYS);
-    return compiled.evaluate(input, evaluateOptions(options));
+  const checked = compileOptions(options).options;
+  if (typeof expression === 'string') {
+    return publicCompiled(compileText(expression, checked));
   }
-  function evaluateCompiledAsync(
-    input: unknown,
-    options: EvaluateOptions & { readonly output: 'typed' },
-  ): Promise<FhirPathValue[]>;
-  function evaluateCompiledAsync(input: unknown, options?: EvaluateOptions): Promise<unknown[]>;
-  async function evaluateCompiledAsync(
-    input: unknown,
-    options: EvaluateOptions = {},
-  ): Promise<unknown[]> {
-    checkOptions(options, EVALUATE_OPTION_KEYS);
-    return compiled.evaluateAsync(input, evaluateOptions(options));
+  const tree = openTree(expression);
+  return publicCompiled(compileTree(tree.root, tree.text, checked));
+}
+
+/**
+ * Makes a compile cache for the `cache` option of {@link evaluate} and {@link evaluateAsync}, which
+ * then compile an expression text once for each set of compile options, and reuse the compiled
+ * expression while the cache keeps it. A cache keeps at most `maxSize` compiled expressions,
+ * 1,000 by default, forgetting the least recently used one first; with 0 it keeps none.
+ *
+ * There is no cache by default: a host that evaluates the same expressions often makes one and
+ * passes it, so it decides how long the compiled expressions, and the models they refer to, are
+ * kept. A cache is safe to share between calls that overlap, also `evaluateAsync()` calls.
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for unsupported options.
+ * @see https://github.com/losol/callis/blob/main/docs/guide.md#syntax-trees-and-the-compile-cache
+ * @example
+ * const cache = createCompileCache({ maxSize: 100 });
+ * evaluate(patient, 'name.given', { cache }); // compiles and keeps 'name.given'
+ * evaluate(other, 'name.given', { cache });   // reuses it
+ */
+export function createCompileCache(options: CompileCacheOptions = {}): CompileCache {
+  checkOptions(options, CACHE_OPTION_KEYS);
+  const maxSize = own(options, 'maxSize') ?? DEFAULT_CACHE_SIZE;
+  if (!Number.isSafeInteger(maxSize) || maxSize < 0) {
+    throw invalid('Expected maxSize to be a non-negative integer');
   }
-  return Object.freeze({
-    expression,
-    evaluate: evaluateCompiled,
-    evaluateAsync: evaluateCompiledAsync,
-  });
+  return makeCompileCache(maxSize);
 }
 
 /**
@@ -283,11 +419,13 @@ export function compile(expression: string, options: CompileOptions = {}): Compi
  */
 export function evaluate(
   input: unknown,
-  expression: string,
-  options: CompileOptions & EvaluateOptions & { readonly output: 'typed' },
+  expression: string | CompiledExpression,
+  options: CompileOptions & EvaluateOptions & CacheOptions & { readonly output: 'typed' },
 ): FhirPathValue[];
 /**
- * Compiles and evaluates FHIRPath synchronously, without a compile cache.
+ * Compiles and evaluates FHIRPath synchronously. The expression is a text, compiled on each call
+ * unless the `cache` option gives a compile cache ({@link createCompileCache}), or a compiled
+ * expression from {@link compile}, which takes the evaluation options only.
  * Dates/times are FHIR strings; quantities have `{ value, unit, system?, code? }` shape.
  * Use `decimalOutput: 'string'` for exact Decimal text suitable for JSON serialization, or
  * `output: 'typed'` for the values themselves.
@@ -298,20 +436,15 @@ export function evaluate(
  */
 export function evaluate(
   input: unknown,
-  expression: string,
-  options?: CompileOptions & EvaluateOptions,
+  expression: string | CompiledExpression,
+  options?: CompileOptions & EvaluateOptions & CacheOptions,
 ): unknown[];
 export function evaluate(
   input: unknown,
-  expression: string,
-  options: CompileOptions & EvaluateOptions = {},
+  expression: string | CompiledExpression,
+  options: CompileOptions & EvaluateOptions & CacheOptions = {},
 ): unknown[] {
-  checkExpression(expression);
-  checkOptions(options, [...COMPILE_OPTION_KEYS, ...EVALUATE_OPTION_KEYS]);
-  return compileInternal(expression, compileOptions(options)).evaluate(
-    input,
-    evaluateOptions(options),
-  );
+  return compiledFor(expression, options).evaluate(input, evaluateOptions(options));
 }
 
 /**
@@ -320,15 +453,16 @@ export function evaluate(
  */
 export function evaluateAsync(
   input: unknown,
-  expression: string,
-  options: CompileOptions & EvaluateOptions & { readonly output: 'typed' },
+  expression: string | CompiledExpression,
+  options: CompileOptions & EvaluateOptions & CacheOptions & { readonly output: 'typed' },
 ): Promise<FhirPathValue[]>;
 /**
  * Compiles and evaluates FHIRPath like {@link evaluate}, and waits for hooks that return a promise
  * or any other thenable, such as a `resolve` hook that reads from a server. Syntax, semantic,
  * option and evaluation errors all reject the promise; nothing is thrown synchronously. The
  * options are read when it is called. The hook calls for the items of one collection run at the
- * same time, at most `concurrency` of them, and the results keep the order of the items.
+ * same time, at most `concurrency` of them, and the results keep the order of the items. The
+ * expression is a text, optionally compiled through the `cache` option, or a compiled expression.
  * @see https://github.com/losol/callis/blob/main/docs/guide.md#async-evaluation-and-hooks
  * @example
  * const names = await evaluateAsync(bundle, 'Bundle.entry.resource.subject.resolve().name', {
@@ -338,23 +472,32 @@ export function evaluateAsync(
  */
 export function evaluateAsync(
   input: unknown,
-  expression: string,
-  options?: CompileOptions & EvaluateOptions,
+  expression: string | CompiledExpression,
+  options?: CompileOptions & EvaluateOptions & CacheOptions,
 ): Promise<unknown[]>;
 export async function evaluateAsync(
   input: unknown,
-  expression: string,
-  options: CompileOptions & EvaluateOptions = {},
+  expression: string | CompiledExpression,
+  options: CompileOptions & EvaluateOptions & CacheOptions = {},
 ): Promise<unknown[]> {
-  checkExpression(expression);
-  checkOptions(options, [...COMPILE_OPTION_KEYS, ...EVALUATE_OPTION_KEYS]);
-  return compileInternal(expression, compileOptions(options)).evaluateAsync(
-    input,
-    evaluateOptions(options),
-  );
+  return compiledFor(expression, options).evaluateAsync(input, evaluateOptions(options));
 }
 
-const COMPILE_OPTION_KEYS: readonly string[] = ['model', 'inputType', 'lenient', 'units', 'strict'];
+/** The default `maxSize` of a compile cache. */
+const DEFAULT_CACHE_SIZE = 1_000;
+
+const PARSE_OPTION_KEYS: readonly string[] = ['maxDepth'];
+
+const CACHE_OPTION_KEYS: readonly string[] = ['maxSize'];
+
+const COMPILE_OPTION_KEYS: readonly string[] = [
+  'model',
+  'inputType',
+  'lenient',
+  'units',
+  'strict',
+  'knownVariables',
+];
 
 const EVALUATE_OPTION_KEYS: readonly string[] = [
   'variables',
@@ -369,6 +512,16 @@ const EVALUATE_OPTION_KEYS: readonly string[] = [
   'now',
   'limits',
 ];
+
+/** The options of `evaluate()` and `evaluateAsync()` with an expression text. */
+const EVALUATE_WITH_TEXT_OPTION_KEYS: readonly string[] = [
+  ...COMPILE_OPTION_KEYS,
+  ...EVALUATE_OPTION_KEYS,
+  'cache',
+];
+
+/** The options that only compiling an expression text takes, rejected with a compiled one. */
+const COMPILING_OPTION_KEYS: readonly string[] = [...COMPILE_OPTION_KEYS, 'cache'];
 
 const LENIENT_OPTION_KEYS: readonly string[] = ['choiceSuffix'];
 
@@ -401,6 +554,110 @@ function checkExpression(expression: unknown): asserts expression is string {
   }
 }
 
+/** The expression of `analyze()` and `compile()`: a text, or an object to check as a tree. */
+function checkSource(expression: unknown): asserts expression is string | object {
+  if (typeof expression !== 'string' && (typeof expression !== 'object' || expression === null)) {
+    throw invalid('Expected the expression to be a string or a syntax tree');
+  }
+}
+
+/** Parses and compiles a text, keeping its sealed tree as the compiled expression's `ast`. */
+function compileText(
+  expression: string,
+  options: InternalCompileOptions,
+): InternalCompiledExpression {
+  return compileTree(sealTree(parseText(expression), expression), expression, options);
+}
+
+/**
+ * The compiled expression for `evaluate()` and `evaluateAsync()`: one that {@link compile} made,
+ * with evaluation options only, or the text compiled with the compile options, through the
+ * `cache` option when it is given.
+ */
+function compiledFor(
+  expression: string | CompiledExpression,
+  options: CompileOptions & EvaluateOptions & CacheOptions,
+): InternalCompiledExpression {
+  const compiled = Compiled.of(expression);
+  if (compiled !== undefined) {
+    checkEvaluateOptions(options);
+    return compiled;
+  }
+  if (typeof expression !== 'string') {
+    throw invalid('Expected the expression to be a string or a compiled expression from compile()');
+  }
+  checkOptions(options, EVALUATE_WITH_TEXT_OPTION_KEYS);
+  const checked = compileOptions(options);
+  const cache = own(options, 'cache');
+  if (cache === undefined) {
+    return compileText(expression, checked.options);
+  }
+  if (!isCompileCache(cache)) {
+    throw invalid('Expected cache to be a compile cache from createCompileCache()');
+  }
+  return compileCached(cache, { expression, ...checked.key }, () =>
+    compileText(expression, checked.options),
+  );
+}
+
+/**
+ * The public form of a compiled expression: a frozen plain object whose methods check their
+ * options, and which carries the internal one where only {@link Compiled} can read it, so that
+ * `evaluate()` takes it and nothing else that looks like it.
+ */
+function publicCompiled(compiled: InternalCompiledExpression): CompiledExpression {
+  function evaluateCompiled(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): FhirPathValue[];
+  function evaluateCompiled(input: unknown, options?: EvaluateOptions): unknown[];
+  function evaluateCompiled(input: unknown, options: EvaluateOptions = {}): unknown[] {
+    checkEvaluateOptions(options);
+    return compiled.evaluate(input, evaluateOptions(options));
+  }
+  function evaluateCompiledAsync(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): Promise<FhirPathValue[]>;
+  function evaluateCompiledAsync(input: unknown, options?: EvaluateOptions): Promise<unknown[]>;
+  async function evaluateCompiledAsync(
+    input: unknown,
+    options: EvaluateOptions = {},
+  ): Promise<unknown[]> {
+    checkEvaluateOptions(options);
+    return compiled.evaluateAsync(input, evaluateOptions(options));
+  }
+  const result: CompiledExpression = {
+    expression: compiled.expression,
+    ast: compiled.ast,
+    evaluate: evaluateCompiled,
+    evaluateAsync: evaluateCompiledAsync,
+  };
+  Compiled.attach(result, compiled);
+  return Object.freeze(result);
+}
+
+/** The internal compiled expression of a public one, as a private field. */
+class Compiled extends PrivateState {
+  readonly #compiled: InternalCompiledExpression;
+
+  private constructor(target: CompiledExpression, compiled: InternalCompiledExpression) {
+    super(target);
+    this.#compiled = compiled;
+  }
+
+  static attach(target: CompiledExpression, compiled: InternalCompiledExpression): void {
+    new Compiled(target, compiled);
+  }
+
+  /** The internal compiled expression, when `value` is a compiled expression from `compile()`. */
+  static of(value: unknown): InternalCompiledExpression | undefined {
+    return typeof value === 'object' && value !== null && #compiled in value
+      ? value.#compiled
+      : undefined;
+  }
+}
+
 /**
  * Checks that `options` is a plain options object with only the allowed own keys. `name` is the
  * option that holds a nested options object, such as `lenient`.
@@ -420,11 +677,36 @@ function checkOptions(
   }
 }
 
+/**
+ * Checks the options of evaluating a compiled expression: evaluation options only. A compile
+ * option or the cache has its own message, since it would be ignored rather than unknown.
+ */
+function checkEvaluateOptions(options: unknown): asserts options is object {
+  if (typeof options === 'object' && options !== null) {
+    for (const key of COMPILING_OPTION_KEYS) {
+      if (Object.hasOwn(options, key)) {
+        throw invalid(
+          `The ${key} option applies when an expression text is compiled, not to a compiled expression`,
+        );
+      }
+    }
+  }
+  checkOptions(options, EVALUATE_OPTION_KEYS);
+}
+
 function own<T extends object, K extends keyof T>(options: T, key: K): T[K] | undefined {
   return Object.hasOwn(options, key) ? options[key] : undefined;
 }
 
-function compileOptions(options: CompileOptions): InternalCompileOptions {
+/**
+ * The compile options, checked, for the internal API, and what a cache key needs of them: the
+ * host's objects by identity and the other values as they were checked, so a cached expression is
+ * reused only where compiling again would give the same one.
+ */
+function compileOptions(options: CompileOptions): {
+  readonly options: InternalCompileOptions;
+  readonly key: Omit<CompileKey, 'expression'>;
+} {
   const strict = own(options, 'strict');
   if (strict !== undefined && typeof strict !== 'boolean') {
     throw invalid('Expected strict to be a boolean');
@@ -432,13 +714,37 @@ function compileOptions(options: CompileOptions): InternalCompileOptions {
   const model = checkModel(own(options, 'model'));
   const inputType = checkInputType(own(options, 'inputType'), model);
   const lenient = checkLenient(own(options, 'lenient'));
+  const knownVariables = checkKnownVariables(own(options, 'knownVariables'));
+  const units = own(options, 'units');
   return {
-    ...(strict === undefined ? {} : { strict }),
-    ...(model === undefined ? {} : { model }),
-    ...(inputType === undefined ? {} : { inputType }),
-    ...(lenient === undefined ? {} : { lenient }),
-    ...unitsOption(own(options, 'units')),
+    options: {
+      ...(strict === undefined ? {} : { strict }),
+      ...(model === undefined ? {} : { model }),
+      ...(inputType === undefined ? {} : { inputType }),
+      ...(lenient === undefined ? {} : { lenient }),
+      ...(knownVariables === undefined ? {} : { knownVariables }),
+      ...unitsOption(units),
+    },
+    key: {
+      objects: [model, units],
+      values: [strict === true, inputType, lenient?.choiceSuffix === true, knownVariables],
+    },
   };
+}
+
+/**
+ * The `knownVariables` option: an array of variable names, copied after it is checked, so
+ * analysis reads exactly the names that were checked. Any string is a name, as a delimited
+ * variable such as `` %`a b` `` shows; an empty array allows only the environment variables.
+ */
+function checkKnownVariables(names: readonly string[] | undefined): readonly string[] | undefined {
+  if (names === undefined) return undefined;
+  // Array.from() turns holes into undefined, which the check then rejects.
+  const copy: unknown[] = Array.isArray(names) ? Array.from(names) : [undefined];
+  if (!copy.every((name) => typeof name === 'string')) {
+    throw invalid('Expected knownVariables to be an array of variable names');
+  }
+  return Object.freeze(copy.filter((name) => typeof name === 'string'));
 }
 
 /**
@@ -460,7 +766,7 @@ function checkModel(model: ModelProvider | undefined): ModelProvider | undefined
   const namespace: unknown = model.namespace;
   if (typeof namespace !== 'string' || namespace === '' || namespace === 'System') {
     throw invalid(
-      `Expected the model namespace to be a name other than System, not ${describe(namespace)}`,
+      `Expected the model namespace to be a name other than System, not ${describeValue(namespace)}`,
     );
   }
   return model;
@@ -624,17 +930,6 @@ function checkLimits(limits: EvaluationLimits | undefined): EvaluationLimits | u
     ...(maxRepeatItems === undefined ? {} : { maxRepeatItems }),
     ...(maxCollectionSize === undefined ? {} : { maxCollectionSize }),
   };
-}
-
-/**
- * A rejected option value for an error message: a string quoted, any other value by its type.
- * Serializing a value that is not a string can throw (a bigint, a cycle, a throwing `toJSON()`),
- * which would replace the `eval/invalid-argument` error with another one.
- */
-function describe(value: unknown): string {
-  if (typeof value === 'string') return JSON.stringify(value);
-  if (value === null || value === undefined) return String(value);
-  return `a value of type ${typeof value}`;
 }
 
 function invalid(message: string): FhirPathEvaluationError {

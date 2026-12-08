@@ -52,6 +52,14 @@ export function createVariables(
 }
 
 /**
+ * Whether `%name` is one of the variables built into every evaluation, `%context` and `%ucum`,
+ * which the host cannot redefine ([N1 §9](https://hl7.org/fhirpath/N1/#environment-variables)).
+ */
+export function isBuiltInVariable(name: string): boolean {
+  return name === 'context' || name === 'ucum';
+}
+
+/**
  * The value of the variable `%name` in an evaluation, or undefined when it is not defined.
  * `%context` and `%ucum` are built in and cannot be redefined by the host. The host's variables
  * come next, so a host can still define a name that the environment (`ctx.environment`, such as

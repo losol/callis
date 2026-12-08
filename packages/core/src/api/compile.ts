@@ -14,7 +14,7 @@ import {
   FhirPathSyntaxError,
 } from '../errors/fhirpath-error.ts';
 import { fhirEquivalence } from '../fhir/equivalence.ts';
-import { createFhirEnvironment } from '../fhir/variables.ts';
+import { createFhirEnvironment, isEnvironmentVariable } from '../fhir/variables.ts';
 import { createRegistry, type FunctionRegistry } from '../functions/registry.ts';
 import type { ModelProvider, ModelTypeInfo } from '../model/model-provider.ts';
 import type { ExpressionNode } from '../parser/ast.ts';
@@ -91,6 +91,14 @@ export interface CompileOptions {
   readonly strict?: boolean;
   /** Compatibility relaxations; none by default. */
   readonly lenient?: LenientOptions;
+  /**
+   * The names, without `%`, of the variables that the evaluations will supply. With them,
+   * analysis reports a `%name` that is neither one of them nor an environment variable
+   * (`%context`, `%ucum`, the FHIR variables and constants) as `semantic/undefined-variable`
+   * when the expression is compiled. Without them, a variable is checked when it is evaluated,
+   * and an undefined one raises `eval/undefined-variable`.
+   */
+  readonly knownVariables?: readonly string[];
 }
 
 /** What {@link analyze} found. */
@@ -231,19 +239,36 @@ export function analyze(expression: string, options: CompileOptions = {}): Analy
     ast = parse(expression);
   } catch (error) {
     if (error instanceof FhirPathSyntaxError) {
-      return {
-        diagnostics: [
-          {
-            severity: 'error',
-            code: error.code,
-            message: error.message,
-            ...(error.span === undefined ? {} : { span: error.span }),
-          },
-        ],
-      };
+      return { diagnostics: [syntaxDiagnostic(error)] };
     }
     throw error;
   }
+  return analyzeTree(ast, expression, options);
+}
+
+/** A syntax error as the diagnostic that {@link analyze} gives for it. */
+export function syntaxDiagnostic(error: FhirPathSyntaxError): Diagnostic {
+  return {
+    severity: 'error',
+    code: error.code,
+    message: error.message,
+    ...(error.span === undefined ? {} : { span: error.span }),
+  };
+}
+
+/**
+ * Analyzes a parsed expression like {@link analyze}, for the public API's syntax trees; `ast` and
+ * `expression` are as for {@link compileTree}.
+ *
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for `inputType` without a
+ *   model.
+ */
+export function analyzeTree(
+  ast: ExpressionNode,
+  expression: string,
+  options: CompileOptions = {},
+): AnalysisResult {
+  checkInputType(options);
   return { diagnostics: analyzeAst(ast, expression, options) };
 }
 
@@ -263,7 +288,24 @@ export function analyze(expression: string, options: CompileOptions = {}): Analy
  */
 export function compile(expression: string, options: CompileOptions = {}): CompiledExpression {
   checkInputType(options);
-  const ast = parse(expression);
+  return compileTree(parse(expression), expression, options);
+}
+
+/**
+ * Compiles a parsed expression like {@link compile}, for the public API's syntax trees. `ast`
+ * must be a tree the parser made, or one checked like it (`openTree()`); `expression` is the text
+ * its spans refer to, empty when it is unknown.
+ *
+ * @throws {@link FhirPathSemanticError} for what analysis reports as an error.
+ * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for `inputType` without a
+ *   model.
+ */
+export function compileTree(
+  ast: ExpressionNode,
+  expression: string,
+  options: CompileOptions = {},
+): CompiledExpression {
+  checkInputType(options);
   const diagnostics = analyzeAst(ast, expression, options);
   const error = diagnostics.find(isSemanticError);
   if (error !== undefined) {
@@ -356,7 +398,22 @@ function analyzeAst(
     inputType: options.inputType,
     strict: options.strict === true,
     lenientChoiceSuffix: options.lenient?.choiceSuffix === true,
+    isDefinedVariable: definedVariables(options.knownVariables),
   }).diagnostics;
+}
+
+/**
+ * Whether a variable is defined, when the host names its variables: one of them, or a variable
+ * that every evaluation defines. Undefined without the names, so analysis does not check.
+ */
+function definedVariables(
+  names: readonly string[] | undefined,
+): ((name: string) => boolean) | undefined {
+  if (names === undefined) {
+    return undefined;
+  }
+  const known = new Set(names);
+  return (name) => known.has(name) || isEnvironmentVariable(name);
 }
 
 /** An error that stops compilation. Analysis reports errors with semantic codes only. */

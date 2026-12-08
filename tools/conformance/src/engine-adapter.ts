@@ -12,7 +12,6 @@
  * (T0021), so the hook-backed functions are measured too.
  */
 import { type CompileOptions, compile } from '../../../packages/core/src/api/compile.ts';
-import { childNodes } from '../../../packages/core/src/compiler/nesting.ts';
 import {
   FhirPathEvaluationError,
   FhirPathSemanticError,
@@ -24,6 +23,7 @@ import { ModelNode } from '../../../packages/core/src/model/model-node.ts';
 import type { ModelProvider } from '../../../packages/core/src/model/model-provider.ts';
 import type { ExpressionNode } from '../../../packages/core/src/parser/ast.ts';
 import { parse } from '../../../packages/core/src/parser/parser.ts';
+import { childNodes } from '../../../packages/core/src/parser/syntax-tree.ts';
 import type { Item } from '../../../packages/core/src/runtime/collection.ts';
 import type { EvaluationHooks } from '../../../packages/core/src/runtime/hooks.ts';
 import { toSystemValue } from '../../../packages/core/src/runtime/node-value.ts';

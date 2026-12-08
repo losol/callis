@@ -127,7 +127,7 @@ try {
     consumer,
   );
   const contract = `
-import { analyze, compile, evaluate, evaluateAsync, isFhirPathNode, Decimal, DateValue, Quantity, FhirPathError, FhirPathSemanticError } from '@callis/core';
+import { analyze, compile, createCompileCache, evaluate, evaluateAsync, isFhirPathNode, parse, Decimal, DateValue, Quantity, FhirPathError, FhirPathSemanticError } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -284,6 +284,23 @@ export async function check() {
   if (!(date instanceof DateValue)) throw new Error('typed date identity');
   equal(date.precision, 'month');
   equal(codeOf(() => evaluate(null, '1', {output:'typed', decimalOutput:'string'})), 'eval/invalid-argument');
+  // T0038c: syntax trees and the compile cache with each packed provider. One cache never gives
+  // an expression compiled with another model: triggeredBy is an element of R5 and R6 only.
+  const tree = parse('Patient.deceased');
+  if (!Object.isFrozen(tree) || !Object.isFrozen(tree.target)) throw new Error('mutable syntax tree');
+  const cache = createCompileCache({maxSize: 4});
+  for (const [model, known] of [[r4,false],[r5,true],[r6,true]]) {
+    equal(compile(tree, {model}).evaluate(person), [false]);
+    equal(compile(JSON.parse(JSON.stringify(tree)), {model}).evaluate(person), [false]);
+    equal(evaluate(person, compile(tree, {model})), [false]);
+    equal(evaluate(person, 'Patient.deceased', {model, cache}), [false]);
+    const triggered = () => evaluate(observed, 'triggeredBy', {model, inputType:'Observation', cache});
+    if (known) equal(triggered(), []); else equal(codeOf(triggered), 'semantic/unknown-element');
+  }
+  // Five expressions compiled; the cache keeps the four used last.
+  equal(cache.size, 4);
+  equal(codeOf(() => compile('%limt', {model:r4, knownVariables:['limit']})), 'semantic/undefined-variable');
+  equal(compile('%limit', {model:r4, knownVariables:['limit']}).evaluate(null, {variables:{limit:1}}), [1]);
   return '${success}';
 }
 `;
@@ -296,7 +313,7 @@ export async function check() {
   writeFileSync(
     join(consumer, 'types.mts'),
     `
-import { compile, evaluate, evaluateAsync, isFhirPathNode, type CompileOptions, type EvaluationHooks, type FhirPathNode, type FhirPathValue, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
+import { compile, createCompileCache, evaluate, evaluateAsync, isFhirPathNode, parse, type CompileCache, type CompiledExpression, type CompileOptions, type EvaluationHooks, type ExpressionNode, type FhirPathNode, type FhirPathValue, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -320,6 +337,11 @@ function typeOf(value: FhirPathValue): string | undefined {
   const node: FhirPathNode = value;
   return node.type?.name;
 }
+const tree: ExpressionNode = parse('Patient.id');
+const compiledTrees: CompiledExpression[] = models.map((model) => compile(tree, {model, knownVariables: ['limit']}));
+const cache: CompileCache = createCompileCache({maxSize: 10});
+const cachedResults: unknown[][] = models.map((model) => evaluate(null, 'Patient.id', {model, cache}));
+const fromCompiled: Promise<FhirPathValue[]> = evaluateAsync(null, compiledTrees[0] ?? compile(tree), {output: 'typed'});
 // @ts-expect-error the regex hook is synchronous
 evaluate(null, '1', {hooks: {regex: async () => /x/}});
 // @ts-expect-error inputType is a type name or an array of them

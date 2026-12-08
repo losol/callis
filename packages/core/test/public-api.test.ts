@@ -37,7 +37,12 @@ describe('public synchronous model-less API', () => {
 
   it('returns fresh arrays and isolates inputs, variables and output options between runs', () => {
     const compiled = compile('%value');
-    expect(Object.keys(compiled).sort()).toEqual(['evaluate', 'evaluateAsync', 'expression']);
+    expect(Object.keys(compiled).sort()).toEqual([
+      'ast',
+      'evaluate',
+      'evaluateAsync',
+      'expression',
+    ]);
     expect(Object.isFrozen(compiled)).toBe(true);
     const variables = { value: Decimal.parse('1.2300') };
     expect(compiled.evaluate(null, { variables, decimalOutput: 'string' })).toEqual(['1.2300']);
@@ -122,9 +127,9 @@ describe('public synchronous model-less API', () => {
   });
 
   // The model options are in public-model-options.test.ts, hooks, now and limits in
-  // public-async-hooks.test.ts, and output in public-typed-output.test.ts; functions waits for
-  // T0045 (#235).
-  it.each(['functions', 'cache', 'knownVariables'])(
+  // public-async-hooks.test.ts, output in public-typed-output.test.ts, and knownVariables and the
+  // cache in public-parser-cache.test.ts; functions waits for T0045 (#235).
+  it.each(['functions'])(
     'rejects deferred %s options rather than silently ignoring them',
     async (key) => {
       const options = { [key]: undefined };
@@ -255,7 +260,7 @@ describe('public synchronous model-less API', () => {
     expectTypeOf(compile('1')).toEqualTypeOf<CompiledExpression>();
     expectTypeOf(evaluate(null, '1')).toEqualTypeOf<unknown[]>();
     expectTypeOf<keyof CompileOptions>().toEqualTypeOf<
-      'model' | 'inputType' | 'lenient' | 'units' | 'strict'
+      'model' | 'inputType' | 'lenient' | 'units' | 'strict' | 'knownVariables'
     >();
     expectTypeOf<keyof EvaluateOptions>().toEqualTypeOf<
       | 'variables'
@@ -271,7 +276,7 @@ describe('public synchronous model-less API', () => {
       | 'limits'
     >();
     expectTypeOf<keyof CompiledExpression>().toEqualTypeOf<
-      'expression' | 'evaluate' | 'evaluateAsync'
+      'expression' | 'ast' | 'evaluate' | 'evaluateAsync'
     >();
     expectTypeOf<PlainQuantity['value']>().toEqualTypeOf<number | string>();
     expectTypeOf<SourceSpan['start']>().toEqualTypeOf<number>();

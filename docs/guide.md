@@ -16,13 +16,15 @@ export const firstGiven: unknown[] = compile('name.given[0]').evaluate(patient);
 
 These return `['Ada', 'Mina']` and `['Ada']`. Every evaluation returns a fresh array. Missing paths, null inputs and empty expressions such as `{}` produce `[]`. Array-valued paths flatten into a collection. JSON property access uses own properties only. A root name such as `Patient` matches the input's own `resourceType`; this is not model-aware validation.
 
-`compile(expression: string, options?: CompileOptions)` returns a frozen object with `expression`, `evaluate(input: unknown, options?: EvaluateOptions): unknown[]` and `evaluateAsync(input: unknown, options?: EvaluateOptions): Promise<unknown[]>`. It retains no per-evaluation variables or results. `evaluate(input: unknown, expression: string, options?: CompileOptions & EvaluateOptions): unknown[]` compiles each call, and so does `evaluateAsync()` with the same parameters; there is no compile cache.
+`compile(expression: string | ExpressionNode, options?: CompileOptions)` returns a frozen object with `expression`, its syntax tree `ast`, `evaluate(input: unknown, options?: EvaluateOptions): unknown[]` and `evaluateAsync(input: unknown, options?: EvaluateOptions): Promise<unknown[]>`. It retains no per-evaluation variables or results. `evaluate(input: unknown, expression: string | CompiledExpression, options?: CompileOptions & EvaluateOptions & CacheOptions): unknown[]` compiles a text on each call unless the `cache` option gives it a compile cache, and so does `evaluateAsync()` with the same parameters; a compiled expression takes the evaluation options only ([syntax trees and the compile cache](#syntax-trees-and-the-compile-cache)).
 
 ## Options and results
 
 | Option | Where | Meaning |
 | --- | --- | --- |
 | `units?: UnitSystem` | compile / one-off evaluate | Pure synchronous unit provider; defaults to `minimalUnitSystem`. The existing `@callis/ucum` provider implements this contract for UCUM support. |
+| `knownVariables?: readonly string[]` | compile / one-off evaluate | The names of the variables the evaluations supply, so a `%name` that is neither one of them nor an environment variable is reported when the expression is compiled ([static analysis](#static-analysis-and-strict-mode)). |
+| `cache?: CompileCache` | one-off evaluate with a text | A cache from `createCompileCache()` that keeps compiled expressions for reuse ([compile cache](#syntax-trees-and-the-compile-cache)). |
 | `variables?: Readonly<Record<string, unknown>>` | each evaluation | Own properties keyed by names without `%`. Null and undefined values are defined empty variables; an absent variable raises `eval/undefined-variable`. `context` and `ucum` cannot be redefined; a variable named like a FHIR variable (`resource`, `sct`, …) hides it. |
 | `resource?: unknown` | each evaluation | The value of `%resource`, converted like a variable; `null` and `[]` make it empty. By default `%resource` is the input. |
 | `rootResource?: unknown` | each evaluation | The value of `%rootResource`, converted like a variable. By default it is `%resource`. `resolve()` looks up contained references (`#id`) in it. |
@@ -119,6 +121,23 @@ export function strictCode(expression: string): string {
 ```
 
 `addedDay` is `['2020-01-02']`. `strictCode('(1 | 2) < 3')` is `semantic/singleton-expected`, `strictCode('children().first()')` is `semantic/unordered-collection`, and `strictCode('name.given < 3')` is `''`: without a model, how many items `name.given` has is unknown, and strict mode never guesses.
+
+Variables get their values when the expression is evaluated, so by default a misspelled `%name` is found only when the evaluation reaches it, as `eval/undefined-variable` ([N1 §9](https://hl7.org/fhirpath/N1/#environment-variables)). The `knownVariables` compile option names the variables the evaluations supply, and analysis then reports any other one as `semantic/undefined-variable` when the expression is compiled:
+
+```ts
+/** The code of the error for a variable that is not known, or '' when the expression compiles. */
+export function variableCode(expression: string): string {
+  try {
+    compile(expression, { knownVariables: ['limit'] });
+    return '';
+  } catch (error) {
+    if (error instanceof FhirPathError) return error.code;
+    throw error;
+  }
+}
+```
+
+`variableCode('%limit < 3 and %resource.active')` is `''`, and `variableCode('%limt < 3')` is `semantic/undefined-variable`. The variables that every evaluation defines are always known and need not be listed: `%context`, `%ucum`, `%resource`, `%rootResource`, `%sct`, `%loinc`, `` %`vs-[name]` `` and `` %`ext-[name]` ``. An empty list allows only those. The option checks the expression, not the evaluations: a listed variable that an evaluation leaves out still raises `eval/undefined-variable` there.
 
 ## FHIR models
 
@@ -339,6 +358,85 @@ Typed values can be passed back. Nodes are frozen, together with the nodes they 
 
 Typed values are not all JSON: a `Decimal`, and so a `Quantity`, holds a `bigint`, which `JSON.stringify()` rejects, and a node is not its JSON. Use plain output with `decimalOutput: 'string'` for exact JSON. `decimalOutput` applies to plain output only and raises `eval/invalid-argument` together with `output: 'typed'`. The values the `trace` hook gets follow the `output` option. `evaluateAsync()` and both methods of a compiled expression take the option too, and their TypeScript return type follows it.
 
+## Syntax trees and the compile cache
+
+`parse(expression, options?)` gives the syntax tree of an expression, for tools such as editors, linters and query builders ([T0038c](tasks/T0038c-public-parser-cache.md)). Its nodes (`ExpressionNode`) are told apart by `kind`, and each has a `span` with the UTF-16 offsets of its source text. The tree is syntax only: names are not resolved and literal values not built, so `parse()` raises only syntax errors. It is frozen, and `analyze()` and `compile()` take it in place of the text, so the text is not parsed again. `compile(parse(text))` evaluates and fails as `compile(text)` does, with the same `expression` and the same error locations, and a compiled expression keeps its tree as `ast`.
+
+```ts
+import { compile, type ExpressionNode, parse } from '@callis/core';
+
+export const tree: ExpressionNode = parse("name.where(given[0] = 'Ada').given");
+export const fromTree: unknown[] = compile(tree).evaluate(patient);
+
+/** The names of the %variables an expression reads, walked without recursion. */
+export function variablesOf(root: ExpressionNode): string[] {
+  const names = new Set<string>();
+  const pending: ExpressionNode[] = [root];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    switch (node.kind) {
+      case 'Variable':
+        names.add(node.name);
+        break;
+      case 'Member':
+        pending.push(node.target);
+        break;
+      case 'FunctionCall':
+        if (node.target !== null) pending.push(node.target);
+        pending.push(...node.args);
+        break;
+      case 'Indexer':
+        pending.push(node.target, node.index);
+        break;
+      case 'Binary':
+        pending.push(node.left, node.right);
+        break;
+      case 'Unary':
+      case 'TypeOperation':
+        pending.push(node.operand);
+        break;
+      case 'This':
+      case 'Index':
+      case 'Total':
+        if (node.target !== null) pending.push(node.target);
+        break;
+      default:
+        break; // a literal, a name, or a kind that a later version adds
+    }
+  }
+  return [...names].sort();
+}
+```
+
+`fromTree` is `['Ada', 'Mina']`, and `variablesOf(parse('%limit < value and %resource.id = %id'))` is `['id', 'limit', 'resource']`, the names a host may pass as `knownVariables`. The shape of the tree is not frozen before 1.0, and later versions may add node kinds, such as the Long literals of FHIRPath 3.0.0, so code that walks a tree keeps a branch for a kind it does not know, as `variablesOf()` does. A tree is at most 1,000 levels deep, `maxDepth` levels if that option is lower: each parenthesized group and each step of a chain such as `a.b.c`, `a[0][0]` or `a and b and c` is a level, so a recursive walk stays far from the limit of the call stack, and a longer chain raises `syntax/nesting-limit`.
+
+A tree can also be built by hand, or changed by copying the nodes on the path to the change. `compile()` and `analyze()` check such a tree before they use it and copy it, so a later change to it does not reach the compiled expression: it must have the node shape of `ExpressionNode`, with own properties only and no others, each node an object of its own, so copy a sub-tree to use it twice, with `structuredClone()` for example; a literal's `raw` text must be that literal, and the tree no deeper than 1,000 levels. Anything else raises `eval/invalid-argument`, and a deeper tree `syntax/nesting-limit`, before anything walks it recursively. The text of such a tree is unknown, so its compiled expression's `expression` is empty and its errors give the offsets of its spans, on line 1:
+
+```ts
+import { type CompiledExpression } from '@callis/core';
+
+export const handMade: CompiledExpression = compile({
+  kind: 'Member',
+  target: { kind: 'Identifier', name: 'name', delimited: false, span: { start: 0, end: 4 } },
+  name: 'given',
+  delimited: false,
+  span: { start: 0, end: 10 },
+});
+```
+
+`handMade.evaluate(patient)` is `['Ada', 'Mina']`. `evaluate()` and `evaluateAsync()` take a compiled expression in place of the text, with the evaluation options; a compile option or `cache` with it raises `eval/invalid-argument`, since the expression is compiled already.
+
+**The compile cache.** `evaluate()` and `evaluateAsync()` compile a text on each call. A host that evaluates the same expressions again and again makes a compile cache with `createCompileCache()` and passes it as the `cache` option; the calls then compile each text once for each set of compile options, and reuse the compiled expression while the cache keeps it:
+
+```ts
+import { type CompileCache, createCompileCache } from '@callis/core';
+
+export const cache: CompileCache = createCompileCache({ maxSize: 500 });
+export const cachedGiven: unknown[] = evaluate(patient, 'name.given', { cache });
+export const cachedAgain: unknown[] = evaluate(questionnaire, 'name.given', { cache });
+```
+
+These give `['Ada', 'Mina']` and `[]`, and `cache.size` is `1`: the second call reused the expression the first compiled. A compiled expression is reused only with the same text and compile options: the same `model` and `units` objects, by identity, and the same `strict`, `inputType`, `lenient` and `knownVariables` values. The evaluation options play no part, so options built for each call, with their own `variables`, still share the cache. An expression that fails to compile is not kept. A cache keeps at most `maxSize` compiled expressions, 1,000 by default, and forgets the least recently used one first; `maxSize: 0` turns it off, and `cache.clear()` empties it, for example to release a model that is no longer used. There is no cache by default, so the host decides how long compiled expressions, and the models they refer to, stay in memory; one cache can serve overlapping `evaluateAsync()` calls.
+
 ## Current support and deferred API
 
 Paths, on plain JSON or with a [FHIR model](#fhir-models), literals, indexing, Boolean logic, unary polarity and type operations are available. The built-in functions are `not`, `is`, `as`, `where`, `select`, `repeat`, `ofType`, `exists`, `count`, `empty`, `all`, `allTrue`, `anyTrue`, `allFalse`, `anyFalse`, `subsetOf`, `supersetOf`, `distinct`, `isDistinct`, `first`, `single`, `last`, `tail`, `skip`, `take`, `intersect`, `exclude`, `union`, `combine`, `children`, `descendants`, `trace`, `now`, `today`, `timeOfDay`, `iif`, `toX()` and `convertsToX()` for Boolean, Integer, Decimal, Date, DateTime, Time, String and Quantity, the string functions and the FHIR functions below. Arithmetic, comparisons, equality/equivalence, membership, union and string concatenation operators from T0010 are implemented. Other standard functions are still incremental work; an unavailable function such as `aggregate()` raises `semantic/unknown-function`, rather than pretending to evaluate it.
@@ -435,7 +533,7 @@ export const containerReference: unknown[] = evaluate(
 
 These give `['Acme']` and `['#o1']`. `%resource` and `%rootResource` are the input unless the `resource` and `rootResource` options say otherwise, as in the second example, which evaluates a contained resource on its own. `hasValue()` is true for a single item with a primitive value and false otherwise. Without a model, `extension()` finds the extensions of resources and complex values, but not those of a primitive, which sit in its `_name` object; with the `model` option it finds those too ([FHIR models](#fhir-models)). `memberOf()`, `subsumes()`, `subsumedBy()`, `conformsTo()` and `htmlChecks()` answer through the host's hooks, and give empty without them; `resolve()` asks its hook for a reference that is not in the data ([async evaluation and hooks](#async-evaluation-and-hooks)). The interpretations behind these are in the [spec notes](spec-notes.md#fhir-functions).
 
-The public surface has no parser, AST input/property, custom function registry ([T0045](tasks/T0045-public-custom-functions.md)) or cache; the analyzer, the strict option, the model options, async evaluation, the hooks and the output modes are described above. Unsupported option keys raise `eval/invalid-argument`. The existing `Decimal`, `UnitSystem`, `minimalUnitSystem` and `ModelProvider` exports remain available to provider packages. The remaining options arrive with the [T0038](tasks/T0038-public-api-completion.md#split) tasks, except the custom function registry, which waits for T0045.
+The public surface has no custom function registry ([T0045](tasks/T0045-public-custom-functions.md)); the analyzer, the strict option, the model options, async evaluation, the hooks, the output modes, the parser and the compile cache are described above. Unsupported option keys raise `eval/invalid-argument`. The existing `Decimal`, `UnitSystem`, `minimalUnitSystem` and `ModelProvider` exports remain available to provider packages. The remaining options arrive with the [T0038](tasks/T0038-public-api-completion.md#split) tasks, except the custom function registry, which waits for T0045.
 
 The examples are executed by the public documentation tests. Handwritten TSDoc and this small guide describe the initial API; a generated API reference is deferred with the expanded API.
 

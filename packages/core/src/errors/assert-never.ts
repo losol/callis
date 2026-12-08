@@ -1,3 +1,4 @@
+import { describeValue } from './describe-value.ts';
 import { FhirPathEvaluationError } from './fhirpath-error.ts';
 
 /**
@@ -5,13 +6,15 @@ import { FhirPathEvaluationError } from './fhirpath-error.ts';
  * error, because only `never` is accepted here.
  *
  * It can still run when JavaScript code passes a value the types do not allow, such as a
- * hand-made AST node with an unknown kind; that is an invalid argument.
+ * hand-made AST node with an unknown kind; that is an invalid argument. The message describes the
+ * value without serializing it, so a bigint or a cyclic object cannot turn the error into a
+ * `TypeError` ([#239](https://github.com/losol/callis/issues/239)).
  *
  * @throws {@link FhirPathEvaluationError} `eval/invalid-argument`, always.
  */
 export function assertNever(value: never, what: string): never {
   throw new FhirPathEvaluationError(
     'eval/invalid-argument',
-    `Unexpected ${what}: ${JSON.stringify(value) ?? String(value)}`,
+    `Unexpected ${what}: ${describeValue(value)}`,
   );
 }

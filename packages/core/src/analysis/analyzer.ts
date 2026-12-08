@@ -22,6 +22,8 @@
  *   that is not a Boolean where one is expected, equality between a single item and a collection
  *   or between types that are never equal, and an order-dependent operation on `children()` or
  *   `descendants()` ([N1 §3.1](https://hl7.org/fhirpath/N1/#collections));
+ * - with the names of the host's variables (`knownVariables`): a `%name` that is neither one of
+ *   them nor an environment variable, which evaluation would reject as undefined;
  * - a warning when date/time arithmetic ignores part of a quantity written in the expression
  *   ([spec notes](https://github.com/losol/callis/blob/main/docs/spec-notes.md#fractions-in-datetime-arithmetic)).
  *
@@ -56,6 +58,7 @@ import type {
   LiteralNode,
   TypeOperationNode,
   UnaryNode,
+  VariableNode,
 } from '../parser/ast.ts';
 import { findChoiceBySuffix } from '../runtime/navigation.ts';
 import { resolveTypeTarget, type TypeTarget } from '../runtime/type-target.ts';
@@ -129,6 +132,11 @@ export interface AnalysisOptions {
   readonly strict: boolean;
   /** Whether a choice element may be written with its type suffix (`lenient.choiceSuffix`). */
   readonly lenientChoiceSuffix: boolean;
+  /**
+   * Whether `%name` is defined, when the variables are known when the expression is compiled
+   * (the `knownVariables` compile option). Without it, a variable is checked when it is evaluated.
+   */
+  readonly isDefinedVariable?: ((name: string) => boolean) | undefined;
 }
 
 /** What analysis found. */
@@ -310,8 +318,7 @@ class Analyzer {
       case 'TypeOperation':
         return this.#inferTypeOperation(node, scope);
       case 'Variable':
-        // %context is the input; the other variables are only known when they are evaluated.
-        return node.name === 'context' ? this.#input : UNKNOWN;
+        return this.#inferVariable(node);
       case 'This':
         // `name.$this` evaluates `name` for its errors and is then `$this` (spec notes).
         if (node.target !== null) {
@@ -338,6 +345,27 @@ class Analyzer {
       default:
         return assertNever(node, 'expression node');
     }
+  }
+
+  /**
+   * `%context` is the input. The values of the other variables are known only when they are
+   * evaluated, but with the `knownVariables` option their names are known now: an undefined one
+   * is the error that evaluation would raise ([N1 §9](https://hl7.org/fhirpath/N1/#environment-variables)).
+   */
+  #inferVariable(node: VariableNode): Inferred {
+    if (node.name === 'context') {
+      return this.#input;
+    }
+    const isDefined = this.#options.isDefinedVariable;
+    if (isDefined !== undefined && !isDefined(node.name)) {
+      this.#report(
+        'error',
+        'semantic/undefined-variable',
+        `The variable %${node.name} is not defined: it is neither in knownVariables nor an environment variable`,
+        node,
+      );
+    }
+    return UNKNOWN;
   }
 
   /**

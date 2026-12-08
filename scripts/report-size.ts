@@ -10,8 +10,10 @@ import { listPackages } from './packages.ts';
 /** Gzip budgets in bytes. Packages without a budget are only reported. */
 const BUDGETS: Readonly<Record<string, number>> = {
   // Raised from 40 kB with the static analyzer (T0024a), which added about 7 kB to a bundle
-  // that was already at the budget.
-  '@callis/core': 50 * 1024,
+  // that was already at the budget, and from 50 kB with the public parser, the checks of
+  // hand-made syntax trees and the compile cache (T0038c), which added about 3.5 kB to a bundle
+  // of 48.7 kB.
+  '@callis/core': 54 * 1024,
   '@callis/fhir-r4': 60 * 1024,
   '@callis/fhir-r5': 60 * 1024,
   '@callis/fhir-r6': 60 * 1024,

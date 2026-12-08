@@ -7,6 +7,9 @@ import {
   alertLabel,
   allGiven,
   birthTime,
+  cache,
+  cachedAgain,
+  cachedGiven,
   cancelledCode,
   containerReference,
   deceased,
@@ -21,8 +24,10 @@ import {
   firstTwoGiven,
   fixedDay,
   fractionDiagnostics,
+  fromTree,
   given,
   givenDistinct,
+  handMade,
   hasAda,
   inHours,
   knownGiven,
@@ -49,15 +54,18 @@ import {
   strictCode,
   suffixedUnit,
   traced,
+  tree,
   typeName,
   uniqueGiven,
   unknownFunction,
   variable,
+  variableCode,
+  variablesOf,
   weighed,
   withGrace,
   withoutAda,
 } from '../../../examples/public-api.ts';
-import { Quantity } from '../src/index.ts';
+import { parse, Quantity } from '../src/index.ts';
 
 describe('public guide examples', () => {
   // docs/tasks/T0038b-public-async-hooks-limits.md
@@ -68,6 +76,27 @@ describe('public guide examples', () => {
     expect(fixedDay).toEqual(['2026-01-02']);
     expect(await cancelledCode()).toBe('eval/aborted');
     expect(limitCode()).toBe('eval/limit-exceeded');
+  });
+
+  // docs/tasks/T0038c-public-parser-cache.md
+  it('runs the syntax tree, compile cache and knownVariables examples', () => {
+    expect(tree.kind).toBe('Member');
+    expect(Object.isFrozen(tree)).toBe(true);
+    expect(fromTree).toEqual(['Ada', 'Mina']);
+    expect(variablesOf(parse('%limit < value and %resource.id = %id'))).toEqual([
+      'id',
+      'limit',
+      'resource',
+    ]);
+    expect(variablesOf(tree)).toEqual([]);
+    expect(handMade.evaluate(patient)).toEqual(['Ada', 'Mina']);
+    expect(handMade.expression).toBe('');
+    expect(cachedGiven).toEqual(['Ada', 'Mina']);
+    expect(cachedAgain).toEqual([]);
+    expect(cache.size).toBe(1);
+    expect(cache.maxSize).toBe(500);
+    expect(variableCode('%limit < 3 and %resource.active')).toBe('');
+    expect(variableCode('%limt < 3')).toBe('semantic/undefined-variable');
   });
 
   // docs/tasks/T0038d-public-typed-output.md

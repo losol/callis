@@ -2,9 +2,9 @@
  * Public API of `@callis/core`.
  *
  * Evaluation and analysis of plain JSON or with a data model, synchronous or asynchronous with
- * host hooks, bounded by limits; plain or typed result values, errors, lossless JSON input, and the
- * contracts used by model and unit-provider packages and by hosts. Internal modules are imported
- * directly, never through here.
+ * host hooks, bounded by limits; plain or typed result values, errors, lossless JSON input, syntax
+ * trees and a compile cache, and the contracts used by model and unit-provider packages and by
+ * hosts. Internal modules are imported directly, never through here.
  *
  * @packageDocumentation
  */
@@ -13,13 +13,24 @@ export type { FhirPathNode, FhirPathValue, PlainQuantity } from './api/output.ts
 export { isFhirPathNode } from './api/output.ts';
 export type {
   AnalysisResult,
+  CacheOptions,
+  CompileCache,
+  CompileCacheOptions,
   CompiledExpression,
   CompileOptions,
   EvaluateOptions,
   EvaluationLimits,
   LenientOptions,
+  ParseOptions,
 } from './api/public-api.ts';
-export { analyze, compile, evaluate, evaluateAsync } from './api/public-api.ts';
+export {
+  analyze,
+  compile,
+  createCompileCache,
+  evaluate,
+  evaluateAsync,
+  parse,
+} from './api/public-api.ts';
 export type { Diagnostic } from './errors/diagnostic.ts';
 export type {
   ErrorCode,
@@ -46,6 +57,26 @@ export type {
   ModelTypeInfo,
   ModelTypeKind,
 } from './model/model-provider.ts';
+// The syntax tree of parse() and of compiled expressions (T0038c).
+export type {
+  AstNode,
+  BinaryNode,
+  BinaryOperator,
+  ExpressionNode,
+  FunctionCallNode,
+  IdentifierNode,
+  IndexerNode,
+  IndexNode,
+  LiteralNode,
+  MemberNode,
+  NodeSpan,
+  ThisNode,
+  TotalNode,
+  TypeOperationNode,
+  TypeSpecifierNode,
+  UnaryNode,
+  VariableNode,
+} from './parser/ast.ts';
 // The host contracts of async evaluation and hooks (T0038b).
 export type { CancellationSignal } from './runtime/cancellation.ts';
 export type {

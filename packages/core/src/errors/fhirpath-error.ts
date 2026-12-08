@@ -36,7 +36,8 @@ export abstract class FhirPathError extends Error {
 
   /**
    * Formats the error for people: name, code and message, then the failing line of the expression
-   * with a caret under the span when both the span and the expression are known.
+   * with a caret under the span when both the span and the expression are known. An empty
+   * expression, such as the unknown text of a syntax tree built by hand, has no line to show.
    *
    * @example
    * ```text
@@ -47,7 +48,7 @@ export abstract class FhirPathError extends Error {
    */
   format(): string {
     const header = `${this.name} [${this.code}]: ${this.message}`;
-    if (this.span === undefined || this.expression === undefined) {
+    if (this.span === undefined || this.expression === undefined || this.expression === '') {
       return header;
     }
     const excerpt = formatExcerpt(this.expression, this.span);

@@ -8,7 +8,7 @@ A [FHIRPath](https://hl7.org/fhirpath/N1/) engine for TypeScript.
 
 - **Correct.** It follows FHIRPath N1 and the FHIR additions, and is checked against the official HL7 FHIRPath test suite.
 - **No runtime dependencies.** One ESM build (ES2022). Node 22/24/26 and a production Vite/Chromium consumer are checked; Deno, Bun and edge workers are not verified for 0.1.
-- **Compile once, evaluate many times.** It is built for repeated evaluation, such as search parameters, invariants and mappings.
+- **Compile once, evaluate many times.** It is built for repeated evaluation, such as search parameters, invariants and mappings: `compile()` returns a reusable expression, and `evaluate()` reuses compiled expressions from a compile cache that the host makes with `createCompileCache()`. `parse()` gives the syntax tree, for tooling ([guide](https://github.com/losol/callis/blob/main/docs/guide.md#syntax-trees-and-the-compile-cache)).
 - **Works without a model, better with one.** Plain JSON is navigated by its keys. With the `model` option, `r4`, `r5` or `r6` from the `@callis/fhir-*` packages, navigation follows the model: choice elements, FHIR primitives and their extensions, inheritance, and checks of element names when the expression is compiled. R4 and R5 are measured with the HL7 test suites; the R6 provider comes from a draft (`6.0.0-snapshot1`) and has no conformance suite. See [FHIR models](https://github.com/losol/callis/blob/main/docs/guide.md#fhir-models) in the guide.
 - **Precise values.** It uses exact decimals instead of binary floating point, keeps the precision of partial dates and times, and respects units in quantities.
 
