@@ -7,9 +7,11 @@
  * @example
  * describeValue('Foo'); // '"Foo"'
  * describeValue(1n);    // 'a value of type bigint'
+ * describeValue([]);    // 'an array'
  */
 export function describeValue(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (value === null || value === undefined) return String(value);
+  if (Array.isArray(value)) return 'an array';
   return `a value of type ${typeof value}`;
 }

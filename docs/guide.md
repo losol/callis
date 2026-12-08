@@ -382,7 +382,7 @@ export function variablesOf(root: ExpressionNode): string[] {
         break;
       case 'FunctionCall':
         if (node.target !== null) pending.push(node.target);
-        pending.push(...node.args);
+        for (const arg of node.args) pending.push(arg);
         break;
       case 'Indexer':
         pending.push(node.target, node.index);
@@ -407,7 +407,7 @@ export function variablesOf(root: ExpressionNode): string[] {
 }
 ```
 
-`fromTree` is `['Ada', 'Mina']`, and `variablesOf(parse('%limit < value and %resource.id = %id'))` is `['id', 'limit', 'resource']`, the names a host may pass as `knownVariables`. The shape of the tree is not frozen before 1.0, and later versions may add node kinds, such as the Long literals of FHIRPath 3.0.0, so code that walks a tree keeps a branch for a kind it does not know, as `variablesOf()` does. A tree is at most 1,000 levels deep, `maxDepth` levels if that option is lower: each parenthesized group and each step of a chain such as `a.b.c`, `a[0][0]` or `a and b and c` is a level, so a recursive walk stays far from the limit of the call stack, and a longer chain raises `syntax/nesting-limit`.
+`fromTree` is `['Ada', 'Mina']`, and `variablesOf(parse('%limit < value and %resource.id = %id'))` is `['id', 'limit', 'resource']`, the names a host may pass as `knownVariables`. The shape of the tree is not frozen before 1.0, and later versions may add node kinds, such as the Long literals of FHIRPath 3.0.0, so code that walks a tree keeps a branch for a kind it does not know, as `variablesOf()` does. A tree is at most 1,000 levels deep, `maxDepth` levels if that option is lower: each parenthesized group and each step of a chain such as `a.b.c`, `a[0][0]` or `a and b and c` is a level, and a longer chain raises `syntax/nesting-limit`. Walk a tree without recursion, as `variablesOf()` does: a small call stack, as in some browsers and workers, can run out within 1,000 levels ([#244](https://github.com/losol/callis/issues/244)).
 
 A tree can also be built by hand, or changed by copying the nodes on the path to the change. `compile()` and `analyze()` check such a tree before they use it and copy it, so a later change to it does not reach the compiled expression: it must have the node shape of `ExpressionNode`, with own properties only and no others, each node an object of its own, so copy a sub-tree to use it twice, with `structuredClone()` for example; a literal's `raw` text must be that literal, and the tree no deeper than 1,000 levels. Anything else raises `eval/invalid-argument`, and a deeper tree `syntax/nesting-limit`, before anything walks it recursively. The text of such a tree is unknown, so its compiled expression's `expression` is empty and its errors give the offsets of its spans, on line 1:
 

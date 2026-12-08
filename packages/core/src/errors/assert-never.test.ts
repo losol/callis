@@ -52,6 +52,7 @@ describe('describeValue', () => {
     );
     expect(describeValue(hostile)).toBe('a value of type object');
     expect(describeValue(null)).toBe('null');
+    expect(describeValue([])).toBe('an array');
     expect(describeValue(1)).toBe('a value of type number');
   });
 });

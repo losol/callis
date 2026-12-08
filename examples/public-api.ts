@@ -281,7 +281,7 @@ export function variablesOf(root: ExpressionNode): string[] {
         break;
       case 'FunctionCall':
         if (node.target !== null) pending.push(node.target);
-        pending.push(...node.args);
+        for (const arg of node.args) pending.push(arg);
         break;
       case 'Indexer':
         pending.push(node.target, node.index);

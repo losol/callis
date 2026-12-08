@@ -405,7 +405,6 @@ describe('compile() and analyze() with a tree built by hand', () => {
     ]) {
       for (const action of [() => compile(tree as never), () => analyze(tree as never)]) {
         const error = caught(action);
-        if (error instanceof FhirPathSyntaxError) continue;
         expect(error).toBeInstanceOf(FhirPathEvaluationError);
         expect(error).toMatchObject({ code: 'eval/invalid-argument' });
       }
@@ -433,6 +432,44 @@ describe('compile() and analyze() with a tree built by hand', () => {
   });
 
   // https://github.com/losol/callis/issues/239: values that JSON.stringify cannot write.
+  // AGENTS.md: input is read through own properties only, never a prototype member.
+  it('reads the identifiers of a type by their own elements, not by the array iterator', () => {
+    const typeTest = (identifiers: unknown): unknown => {
+      const span = { start: 0, end: 1 };
+      return {
+        kind: 'TypeOperation',
+        op: 'is',
+        operand: { kind: 'This', target: null, span },
+        type: { kind: 'TypeSpecifier', identifiers, span },
+        span,
+      };
+    };
+    const disguised = ['Patient'];
+    Object.defineProperty(disguised, Symbol.iterator, {
+      value: function* () {
+        yield 'Observation';
+      },
+    });
+    const compiled = compile(typeTest(disguised) as never);
+    const { ast } = compiled;
+    expect(ast.kind === 'TypeOperation' ? ast.type.identifiers : []).toEqual(['Patient']);
+    // An endless iterator is never called, so the check ends.
+    const endless = ['Patient'];
+    Object.defineProperty(endless, Symbol.iterator, {
+      value: function* () {
+        for (;;) yield 'Patient';
+      },
+    });
+    expect(compile(typeTest(endless) as never).expression).toBe('');
+    // A hole is not filled from the prototype.
+    // biome-ignore lint/suspicious/noSparseArray: a hole is not a type name.
+    for (const identifiers of [[, 'Patient'], [], ['Patient', 1], 'Patient']) {
+      expect(caught(() => compile(typeTest(identifiers) as never))).toMatchObject({
+        code: 'eval/invalid-argument',
+      });
+    }
+  });
+
   it('describes a bigint or a cyclic value in its error without serializing it', () => {
     const loop: Record<string, unknown> = {};
     loop.self = loop;

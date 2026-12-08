@@ -7,8 +7,8 @@ import { INFIX_BINDING_POWER, isInfixOperator, POSTFIX_BINDING_POWER } from './p
 
 /**
  * The deepest expression tree the parser builds, and the compiler and the checks of hand-made
- * trees accept: 1,000 levels. Code that walks a tree recursively stays far from the limit of the
- * JavaScript call stack.
+ * trees accept: 1,000 levels. That bounds a recursive walk, but some evaluation paths still use
+ * several frames per level and can exhaust a small call stack within it (#244).
  */
 export const MAX_NESTING_DEPTH = 1_000;
 

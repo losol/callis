@@ -356,15 +356,25 @@ function checkTypeSpecifier(value: unknown, what: string): TypeSpecifierNode {
   }
   const span = checkSpan(fields.span, 'a TypeSpecifier node');
   const identifiers = fields.identifiers;
-  const names: unknown[] = Array.isArray(identifiers) ? Array.from(identifiers) : [];
-  if (names.length === 0 || !names.every((name) => typeof name === 'string')) {
-    throw invalid(`Expected the identifiers of ${what} to be a non-empty array of strings`);
+  const expected = `Expected the identifiers of ${what} to be a non-empty array of strings`;
+  if (!Array.isArray(identifiers)) {
+    throw invalid(expected);
   }
-  return {
-    kind: 'TypeSpecifier',
-    identifiers: names.filter((name) => typeof name === 'string'),
-    span,
-  };
+  // Own elements by index, the length read once, as for `args`: never the array's iterator,
+  // which a caller can replace, or an inherited element behind a hole.
+  const count = identifiers.length;
+  const names: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const name: unknown = Object.hasOwn(identifiers, index) ? identifiers[index] : undefined;
+    if (typeof name !== 'string') {
+      throw invalid(expected);
+    }
+    names.push(name);
+  }
+  if (names.length === 0) {
+    throw invalid(expected);
+  }
+  return { kind: 'TypeSpecifier', identifiers: names, span };
 }
 
 /** A node's span: UTF-16 offsets, `start` at most `end`. */
