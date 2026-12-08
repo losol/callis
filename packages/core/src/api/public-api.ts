@@ -18,6 +18,7 @@ import {
   type EvaluateOptions as InternalEvaluateOptions,
   type LenientOptions,
 } from './compile.ts';
+import type { FhirPathNode, FhirPathValue, PlainQuantity } from './output.ts';
 
 export type { AnalysisResult, EvaluationLimits, LenientOptions } from './compile.ts';
 
@@ -102,8 +103,27 @@ export interface EvaluateOptions {
   /** Minutes east of UTC, or the host's current offset; defaults to 0 (UTC). */
   readonly timezoneOffset?: number | 'local';
   /**
-   * Decimal and Quantity magnitudes become potentially lossy numbers by default.
-   * `string` preserves evaluator Decimal digits, but cannot restore rounded input numbers.
+   * How results are returned
+   * ([ADR-0012](https://github.com/losol/callis/blob/main/docs/adr/0012-evaluation-defaults.md)):
+   *
+   * - `'plain'`, the default: JSON-friendly values. Booleans, Strings and Integers stay
+   *   primitives, a Decimal becomes a `number` (or its exact text with `decimalOutput`), a Date,
+   *   DateTime or Time its FHIR text without `@`, a Quantity `{ value, unit, system?, code? }`
+   *   ({@link PlainQuantity}), and input data the JSON it holds; a FHIR primitive with only
+   *   extensions gives its `_name` object.
+   * - `'typed'`: the FHIRPath values themselves, without loss ({@link FhirPathValue}): `Decimal`,
+   *   `DateValue`, `DateTimeValue`, `TimeValue` and `Quantity` objects, and input data as nodes
+   *   with their model type ({@link FhirPathNode}). They are not JSON: use plain output for that.
+   *
+   * The values the `trace` hook gets follow the same option. Like every option, it is read from
+   * the options object's own properties.
+   * @see https://github.com/losol/callis/blob/main/docs/guide.md#output-modes
+   */
+  readonly output?: 'plain' | 'typed';
+  /**
+   * In plain output, Decimal and Quantity magnitudes become potentially lossy numbers by default.
+   * `string` preserves evaluator Decimal digits, but cannot restore rounded input numbers. It is
+   * rejected with `output: 'typed'`, whose Decimals are exact already.
    */
   readonly decimalOutput?: 'number' | 'string';
   /**
@@ -150,17 +170,38 @@ export interface EvaluateOptions {
 /**
  * A reusable expression with no retained per-evaluation state, so it can be evaluated any number
  * of times, also by overlapping `evaluateAsync()` calls.
+ *
+ * {@link compile} makes it; it is not for hosts to implement, since later versions add members
+ * and overloads to it, as the planned `ast` property.
  */
 export interface CompiledExpression {
   /** The original FHIRPath source text. */
   readonly expression: string;
   /**
+   * Returns a fresh result array of typed values ({@link FhirPathValue}), for `output: 'typed'`.
+   * @throws {@link FhirPathEvaluationError} when evaluation fails, `eval/async-in-sync` when a
+   *   hook returns a promise; use {@link CompiledExpression.evaluateAsync} for those.
+   */
+  evaluate(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): FhirPathValue[];
+  /**
    * Returns a fresh plain result array. Input objects are returned by reference, without
-   * internal navigation wrappers; treat them as read-only. Empty results are `[]`.
+   * internal navigation wrappers; treat them as read-only. Empty results are `[]`. With
+   * `output: 'typed'`, the items are {@link FhirPathValue}s.
    * @throws {@link FhirPathEvaluationError} when evaluation fails, `eval/async-in-sync` when a
    *   hook returns a promise; use {@link CompiledExpression.evaluateAsync} for those.
    */
   evaluate(input: unknown, options?: EvaluateOptions): unknown[];
+  /**
+   * Evaluates like {@link CompiledExpression.evaluateAsync}, to typed values
+   * ({@link FhirPathValue}), for `output: 'typed'`.
+   */
+  evaluateAsync(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): Promise<FhirPathValue[]>;
   /**
    * Evaluates like {@link CompiledExpression.evaluate}, and waits for hooks that return a promise
    * or any other thenable. Every error, an invalid option too, rejects the promise; nothing is
@@ -206,28 +247,60 @@ export function compile(expression: string, options: CompileOptions = {}): Compi
   checkExpression(expression);
   checkOptions(options, COMPILE_OPTION_KEYS);
   const compiled = compileInternal(expression, compileOptions(options));
+  function evaluateCompiled(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): FhirPathValue[];
+  function evaluateCompiled(input: unknown, options?: EvaluateOptions): unknown[];
+  function evaluateCompiled(input: unknown, options: EvaluateOptions = {}): unknown[] {
+    checkOptions(options, EVALUATE_OPTION_KEYS);
+    return compiled.evaluate(input, evaluateOptions(options));
+  }
+  function evaluateCompiledAsync(
+    input: unknown,
+    options: EvaluateOptions & { readonly output: 'typed' },
+  ): Promise<FhirPathValue[]>;
+  function evaluateCompiledAsync(input: unknown, options?: EvaluateOptions): Promise<unknown[]>;
+  async function evaluateCompiledAsync(
+    input: unknown,
+    options: EvaluateOptions = {},
+  ): Promise<unknown[]> {
+    checkOptions(options, EVALUATE_OPTION_KEYS);
+    return compiled.evaluateAsync(input, evaluateOptions(options));
+  }
   return Object.freeze({
     expression,
-    evaluate(input: unknown, options: EvaluateOptions = {}): unknown[] {
-      checkOptions(options, EVALUATE_OPTION_KEYS);
-      return compiled.evaluate(input, evaluateOptions(options));
-    },
-    async evaluateAsync(input: unknown, options: EvaluateOptions = {}): Promise<unknown[]> {
-      checkOptions(options, EVALUATE_OPTION_KEYS);
-      return compiled.evaluateAsync(input, evaluateOptions(options));
-    },
+    evaluate: evaluateCompiled,
+    evaluateAsync: evaluateCompiledAsync,
   });
 }
 
 /**
+ * Compiles and evaluates FHIRPath synchronously, to typed values ({@link FhirPathValue}), for
+ * `output: 'typed'`.
+ * @example
+ * evaluate(null, '1.2300', { output: 'typed' })[0]; // a Decimal: 1.2300, with its scale
+ */
+export function evaluate(
+  input: unknown,
+  expression: string,
+  options: CompileOptions & EvaluateOptions & { readonly output: 'typed' },
+): FhirPathValue[];
+/**
  * Compiles and evaluates FHIRPath synchronously, without a compile cache.
  * Dates/times are FHIR strings; quantities have `{ value, unit, system?, code? }` shape.
- * Use `decimalOutput: 'string'` for exact Decimal text suitable for JSON serialization.
+ * Use `decimalOutput: 'string'` for exact Decimal text suitable for JSON serialization, or
+ * `output: 'typed'` for the values themselves.
  * Errors propagate synchronously, including errors from a supplied unit provider or hook. A hook
  * that returns a promise raises `eval/async-in-sync`; use {@link evaluateAsync} for those.
  * @example
  * evaluate(null, '1.2300', { decimalOutput: 'string' }); // ['1.2300']
  */
+export function evaluate(
+  input: unknown,
+  expression: string,
+  options?: CompileOptions & EvaluateOptions,
+): unknown[];
 export function evaluate(
   input: unknown,
   expression: string,
@@ -242,6 +315,15 @@ export function evaluate(
 }
 
 /**
+ * Compiles and evaluates FHIRPath like {@link evaluateAsync}, to typed values
+ * ({@link FhirPathValue}), for `output: 'typed'`.
+ */
+export function evaluateAsync(
+  input: unknown,
+  expression: string,
+  options: CompileOptions & EvaluateOptions & { readonly output: 'typed' },
+): Promise<FhirPathValue[]>;
+/**
  * Compiles and evaluates FHIRPath like {@link evaluate}, and waits for hooks that return a promise
  * or any other thenable, such as a `resolve` hook that reads from a server. Syntax, semantic,
  * option and evaluation errors all reject the promise; nothing is thrown synchronously. The
@@ -254,6 +336,11 @@ export function evaluate(
  *   hooks: { resolve: (reference, { signal }) => client.read(reference, { signal }) },
  * });
  */
+export function evaluateAsync(
+  input: unknown,
+  expression: string,
+  options?: CompileOptions & EvaluateOptions,
+): Promise<unknown[]>;
 export async function evaluateAsync(
   input: unknown,
   expression: string,
@@ -274,6 +361,7 @@ const EVALUATE_OPTION_KEYS: readonly string[] = [
   'resource',
   'rootResource',
   'timezoneOffset',
+  'output',
   'decimalOutput',
   'hooks',
   'signal',
@@ -446,9 +534,17 @@ function evaluateOptions(options: EvaluateOptions): InternalEvaluateOptions {
   const resource = own(options, 'resource');
   const rootResource = own(options, 'rootResource');
   const timezoneOffset = own(options, 'timezoneOffset');
+  const output = own(options, 'output');
+  if (output !== undefined && output !== 'plain' && output !== 'typed') {
+    throw invalid('Expected output to be plain or typed');
+  }
   const decimalOutput = own(options, 'decimalOutput');
   if (decimalOutput !== undefined && decimalOutput !== 'number' && decimalOutput !== 'string') {
     throw invalid('Expected decimalOutput to be number or string');
+  }
+  if (output === 'typed' && decimalOutput !== undefined) {
+    // Typed Decimals are exact; a rendering option there would only mislead.
+    throw invalid('The decimalOutput option applies to plain output only, not to output: typed');
   }
   // The internal API checks the signal, the concurrency and each hook and limit value.
   const hooks = checkHooks(own(options, 'hooks'));
@@ -457,7 +553,7 @@ function evaluateOptions(options: EvaluateOptions): InternalEvaluateOptions {
   const now = checkNow(own(options, 'now'));
   const limits = checkLimits(own(options, 'limits'));
   return {
-    output: 'plain',
+    output: output ?? 'plain',
     ...(variables === undefined ? {} : { variables }),
     ...(resource === undefined ? {} : { resource }),
     ...(rootResource === undefined ? {} : { rootResource }),

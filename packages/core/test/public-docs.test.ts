@@ -11,6 +11,7 @@ import {
   containerReference,
   deceased,
   elementDiagnostics,
+  exact,
   exactDecimal,
   expressionError,
   filteredGiven,
@@ -48,12 +49,15 @@ import {
   strictCode,
   suffixedUnit,
   traced,
+  typeName,
   uniqueGiven,
   unknownFunction,
   variable,
+  weighed,
   withGrace,
   withoutAda,
 } from '../../../examples/public-api.ts';
+import { Quantity } from '../src/index.ts';
 
 describe('public guide examples', () => {
   // docs/tasks/T0038b-public-async-hooks-limits.md
@@ -64,6 +68,24 @@ describe('public guide examples', () => {
     expect(fixedDay).toEqual(['2026-01-02']);
     expect(await cancelledCode()).toBe('eval/aborted');
     expect(limitCode()).toBe('eval/limit-exceeded');
+  });
+
+  // docs/tasks/T0038d-public-typed-output.md
+  it('runs the output mode examples', () => {
+    expect(exact.map(typeName)).toEqual(['System.Decimal', 'System.Date', 'System.Quantity']);
+    expect(exact.map(String)).toEqual(['1.50', '2020-02', "3 'mg'"]);
+    expect(weighed.map(typeName)).toEqual(['FHIR.Quantity']);
+    const [node] = weighed;
+    const quantity =
+      typeof node === 'object' && 'systemValue' in node ? node.systemValue() : undefined;
+    expect(quantity).toBeInstanceOf(Quantity);
+    expect(String(quantity)).toBe("185 '[lb_av]'");
+    expect([true, 'a', 1, 2n].map(typeName)).toEqual([
+      'System.Boolean',
+      'System.String',
+      'System.Integer',
+      'System.Long',
+    ]);
   });
 
   // docs/tasks/T0038a-public-model-options.md

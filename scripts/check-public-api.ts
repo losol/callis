@@ -36,12 +36,36 @@ import * as core from '@callis/core';
 import { ucum } from '@callis/ucum';
 assert.deepEqual(Object.keys(core).sort(), [
   'Decimal', 'MAX_DECIMAL_DIGITS', 'minimalUnitSystem', 'analyze', 'compile', 'evaluate', 'evaluateAsync', 'parseJson', 'JsonNumber',
+  'DateValue', 'DateTimeValue', 'TimeValue', 'Quantity', 'isFhirPathNode',
   'FhirPathError', 'FhirPathSyntaxError', 'FhirPathSemanticError', 'FhirPathEvaluationError'
 ].sort());
 const lossless = core.parseJson('{"rows": [{"value": 1.50}]}');
 assert.deepEqual(core.evaluate(lossless, 'rows.value', { decimalOutput: 'string' }), ['1.50']);
 assert.deepEqual(core.evaluate(lossless, 'rows.value'), [1.5]);
 assert.ok(lossless.rows[0].value instanceof core.JsonNumber);
+// T0038d: typed output gives the engine's own value classes, and nodes for the input.
+const [typedDecimal, typedDate, typedTime, typedQuantity] = core.evaluate(null, "1.50 | @2020-02 | @T10:30 | 3 'mg'", { output: 'typed' });
+assert.ok(typedDecimal instanceof core.Decimal);
+assert.equal(typedDecimal.toString(), '1.50');
+assert.ok(typedDate instanceof core.DateValue);
+assert.equal(typedDate.precision, 'month');
+assert.ok(typedTime instanceof core.TimeValue);
+assert.ok(typedQuantity instanceof core.Quantity);
+assert.ok(core.evaluate(null, '@2020-01-01T10:00Z', { output: 'typed' })[0] instanceof core.DateTimeValue);
+const typedNode = core.evaluate({ rows: [{ value: 1.5 }] }, 'rows.value', { output: 'typed' })[0];
+assert.ok(core.isFhirPathNode(typedNode));
+assert.ok(!core.isFhirPathNode(typedDecimal));
+assert.ok(Object.isFrozen(typedNode));
+assert.throws(() => new core.DateValue({ year: 2020, month: 13 }, 'month'), error => error.code === 'eval/invalid-argument');
+assert.equal(typedNode.value, 1.5);
+assert.equal(typedNode.type, undefined);
+assert.ok(typedNode.systemValue() instanceof core.Decimal);
+assert.deepEqual(core.evaluate(null, '%q * 2', { variables: { q: typedQuantity }, decimalOutput: 'string' }),
+  [{ value: '6', unit: 'mg', system: 'http://unitsofmeasure.org', code: 'mg' }]);
+assert.throws(() => core.evaluate(null, '1', { output: 'typed', decimalOutput: 'string' }), error => error.code === 'eval/invalid-argument');
+assert.throws(() => core.evaluate(null, '1', { output: 'json' }), error => error.code === 'eval/invalid-argument');
+assert.throws(() => new core.Quantity(1, 'mg'), error => error.code === 'eval/invalid-argument');
+assert.equal(core.DateTimeValue.fromDate(core.DateValue.create({ year: 2020 })).toString(), '2020');
 assert.throws(() => core.parseJson('{'), error => error.code === 'eval/invalid-json');
 assert.deepEqual(core.evaluate({ name: [{ given: ['Ada'] }] }, 'name.given'), ['Ada']);
 assert.deepEqual(core.evaluate({ rows: [{ value: 1 }, { value: 2 }] }, 'rows.where(value > 1).value'), [2]);
@@ -243,6 +267,8 @@ import { compile, evaluate, evaluateAsync, Decimal, minimalUnitSystem, parseJson
   type Diagnostic, type ErrorCode, type FhirPathErrorOptions, type LenientOptions,
   type CancellationSignal, type EvaluationHooks, type EvaluationLimits, type TerminologyProvider,
   type TraceEvent, type HookContext, type HookResult, type RegexMatcher, type SubsumptionOutcome,
+  type FhirPathValue, type FhirPathNode, type ModelTypeInfo, DateValue, DateTimeValue, TimeValue, Quantity, isFhirPathNode,
+  type DateFields, type DateTimeFields, type TimeFields, type Precision, type DatePrecision, type TimePrecision,
 } from '@callis/core';
 const units: UnitSystem = minimalUnitSystem;
 const options: CompileOptions = { units };
@@ -280,8 +306,30 @@ const unknownLimit: EvaluationLimits = { maxDepth: 1 };
 compile('1', { model: {} });
 // @ts-expect-error inputType names model types
 compile('1', { inputType: 1 });
-// @ts-expect-error typed output is deferred
-evaluate(null, '1', { output: 'typed' });
+const typedValues: FhirPathValue[] = evaluate(null, '1', { output: 'typed' });
+const typedRun: FhirPathValue[] = run.evaluate(null, { output: 'typed' });
+const typedAsync: Promise<FhirPathValue[]> = evaluateAsync(null, '1', { output: 'typed' });
+const typedRunAsync: Promise<FhirPathValue[]> = run.evaluateAsync(null, { output: 'typed' });
+// @ts-expect-error typed results are values, not plain strings
+const notPlain: string[] = evaluate(null, '1', { output: 'typed' });
+function kind(value: FhirPathValue): string {
+  if (isFhirPathNode(value)) {
+    const node: FhirPathNode = value;
+    const type: ModelTypeInfo | undefined = node.type;
+    const system: FhirPathValue | undefined = node.systemValue();
+    return type?.name ?? String(system);
+  }
+  if (typeof value !== 'object') return typeof value;
+  if (value instanceof Decimal || value instanceof DateValue || value instanceof DateTimeValue
+    || value instanceof TimeValue || value instanceof Quantity) return value.toString();
+  return 'unknown';
+}
+const dateFields: DateFields = { year: 2020 };
+const dateTimeFields: DateTimeFields = { year: 2020, month: 1, day: 1, hour: 10, offsetMinutes: 0 };
+const timeFields: TimeFields = { hour: 10 };
+const precisions: Precision[] = ['year' satisfies DatePrecision, 'hour' satisfies TimePrecision];
+const made: [DateValue, DateTimeValue, TimeValue, Quantity] = [DateValue.create(dateFields),
+  DateTimeValue.create(dateTimeFields), TimeValue.create(timeFields), new Quantity(Decimal.ONE, 'mg')];
 // @ts-expect-error registries are deferred
 compile('1', { functions: {} });
 // @ts-expect-error no public parser yet
@@ -289,9 +337,9 @@ import { parse } from '@callis/core';
 // @ts-expect-error no public runtime wrappers
 import { ModelNode } from '@callis/core';
 type HasModel = 'model' | 'inputType' | 'lenient' extends keyof CompileOptions ? true : never;
-type NoOutput = 'output' extends keyof EvaluateOptions ? never : true;
+type HasOutput = 'output' extends keyof EvaluateOptions ? true : never;
 const hasModel: HasModel = true;
-const noOutput: NoOutput = true;
+const hasOutput: HasOutput = true;
 const lenient: LenientOptions = { choiceSuffix: true };
 const model: ModelProvider | undefined = options.model;
 `,

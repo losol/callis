@@ -127,7 +127,7 @@ try {
     consumer,
   );
   const contract = `
-import { analyze, compile, evaluate, evaluateAsync, Decimal, FhirPathError, FhirPathSemanticError } from '@callis/core';
+import { analyze, compile, evaluate, evaluateAsync, isFhirPathNode, Decimal, DateValue, Quantity, FhirPathError, FhirPathSemanticError } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -264,6 +264,26 @@ export async function check() {
   controller.abort();
   equal(await rejection(evaluateAsync(null, '1', {signal: controller.signal})), 'eval/aborted');
   equal(evaluate(null, 'today()', {now: new Date('2026-01-02T00:00:00Z')}), ['2026-01-02']);
+  // T0038d: typed output with each packed provider: nodes with their model type, whose System
+  // values are the core's classes, also through a model package's peer dependency.
+  const weighed = {resourceType:'Observation',status:'final',effectiveDateTime:'2026-01-02',
+    valueQuantity:{value:72.50,unit:'kg',system:'http://unitsofmeasure.org',code:'kg'}};
+  for (const model of [r4,r5,r6]) {
+    const [value, effective] = evaluate(weighed, 'Observation.value | Observation.effective', {model, output:'typed'});
+    if (!isFhirPathNode(value) || !isFhirPathNode(effective) || !Object.isFrozen(value)) throw new Error('typed node');
+    equal(value.type.name, 'Quantity'); equal(effective.type.name, 'dateTime');
+    const quantity = value.systemValue();
+    if (!(quantity instanceof Quantity) || !(quantity.value instanceof Decimal)) throw new Error('typed quantity identity');
+    equal(quantity.value.toString(), '72.5'); equal(quantity.unit, 'kg');
+    const [node] = await compile('Observation.value', {model}).evaluateAsync(weighed, {output:'typed'});
+    equal(node.value, weighed.valueQuantity);
+    equal(evaluate(node, "$this.value = 72.5 and %resource.status = 'final'", {model}), [true]);
+  }
+  const [birthDate] = evaluate({resourceType:'Patient',birthDate:'1974-12'}, 'Patient.birthDate', {model:r4, output:'typed'});
+  const date = birthDate.systemValue();
+  if (!(date instanceof DateValue)) throw new Error('typed date identity');
+  equal(date.precision, 'month');
+  equal(codeOf(() => evaluate(null, '1', {output:'typed', decimalOutput:'string'})), 'eval/invalid-argument');
   return '${success}';
 }
 `;
@@ -276,7 +296,7 @@ export async function check() {
   writeFileSync(
     join(consumer, 'types.mts'),
     `
-import { compile, evaluate, evaluateAsync, type CompileOptions, type EvaluationHooks, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
+import { compile, evaluate, evaluateAsync, isFhirPathNode, type CompileOptions, type EvaluationHooks, type FhirPathNode, type FhirPathValue, type LenientOptions, type ModelProvider, type UnitSystem } from '@callis/core';
 import { ucum } from '@callis/ucum';
 import { r4 } from '@callis/fhir-r4';
 import { r5 } from '@callis/fhir-r5';
@@ -292,6 +312,14 @@ const hooks: EvaluationHooks = {resolve: async (reference) => ({resourceType: 'P
 const asyncResults: Promise<unknown[]>[] = models.map((model) =>
   evaluateAsync(null, "'Patient/1'.resolve().id", {model, hooks, concurrency: 4, limits: {maxCollectionSize: 100}}));
 const compiledAsync: Promise<unknown[]> = compile('id', {model: r6}).evaluateAsync({resourceType: 'DeviceAlert'}, {now: new Date(0)});
+const typedResults: FhirPathValue[][] = models.map((model) =>
+  evaluate({resourceType: 'Patient', id: 'p1'}, 'Patient.id', {model, output: 'typed'}));
+const typedAsync: Promise<FhirPathValue[]> = compile('value', {model: r5}).evaluateAsync(null, {output: 'typed'});
+function typeOf(value: FhirPathValue): string | undefined {
+  if (!isFhirPathNode(value)) return undefined;
+  const node: FhirPathNode = value;
+  return node.type?.name;
+}
 // @ts-expect-error the regex hook is synchronous
 evaluate(null, '1', {hooks: {regex: async () => /x/}});
 // @ts-expect-error inputType is a type name or an array of them

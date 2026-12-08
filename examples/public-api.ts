@@ -3,7 +3,21 @@
  * documented snippet imports only the names it uses; this file has one import line per package
  * with all of them, because Biome merges imports from one module.
  */
-import { analyze, compile, evaluate, evaluateAsync, FhirPathError, parseJson } from '@callis/core';
+import {
+  analyze,
+  compile,
+  DateTimeValue,
+  DateValue,
+  Decimal,
+  evaluate,
+  evaluateAsync,
+  FhirPathError,
+  type FhirPathValue,
+  isFhirPathNode,
+  parseJson,
+  Quantity,
+  TimeValue,
+} from '@callis/core';
 import { r4 } from '@callis/fhir-r4';
 import { r6 } from '@callis/fhir-r6';
 
@@ -207,6 +221,31 @@ export function limitCode(): string {
     if (error instanceof FhirPathError) return error.code;
     throw error;
   }
+}
+
+export const exact: FhirPathValue[] = evaluate(null, "1.50 | @2020-02 | 3 'mg'", {
+  output: 'typed',
+});
+export const weighed: FhirPathValue[] = evaluate(weight, 'Observation.value', {
+  model: r4,
+  output: 'typed',
+});
+
+/** The FHIRPath type of a typed value, such as `System.Decimal` or `FHIR.Quantity`. */
+export function typeName(value: FhirPathValue): string {
+  if (isFhirPathNode(value)) {
+    return value.type === undefined ? 'untyped' : `${value.type.namespace}.${value.type.name}`;
+  }
+  if (typeof value === 'boolean') return 'System.Boolean';
+  if (typeof value === 'string') return 'System.String';
+  if (typeof value === 'number') return 'System.Integer';
+  if (typeof value === 'bigint') return 'System.Long';
+  if (value instanceof Decimal) return 'System.Decimal';
+  if (value instanceof DateValue) return 'System.Date';
+  if (value instanceof DateTimeValue) return 'System.DateTime';
+  if (value instanceof TimeValue) return 'System.Time';
+  if (value instanceof Quantity) return 'System.Quantity';
+  return 'unknown'; // a kind that a later version adds
 }
 
 /** Keep non-expression errors distinguishable from FHIRPath diagnostics. */

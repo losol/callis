@@ -406,7 +406,11 @@ describe('evaluateAsync()', () => {
       [() => evaluateAsync(null, '%missing'), 'eval/undefined-variable'],
       [() => evaluateAsync(null, 42 as never), 'eval/invalid-argument'],
       [() => evaluateAsync(null, '1', null as never), 'eval/invalid-argument'],
-      [() => evaluateAsync(null, '1', { output: 'typed' } as never), 'eval/invalid-argument'],
+      [() => evaluateAsync(null, '1', { output: 'json' } as never), 'eval/invalid-argument'],
+      [
+        () => evaluateAsync(null, '1', { output: 'typed', decimalOutput: 'string' }),
+        'eval/invalid-argument',
+      ],
       [() => evaluateAsync(null, '1', { functions: {} } as never), 'eval/invalid-argument'],
       [() => compile('1').evaluateAsync(null, { strict: true } as never), 'eval/invalid-argument'],
       [() => compile('%missing').evaluateAsync(null), 'eval/undefined-variable'],
