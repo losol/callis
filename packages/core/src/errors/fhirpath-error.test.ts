@@ -77,6 +77,18 @@ describe('FhirPathError.format', () => {
       'FhirPathEvaluationError [eval/singleton-expected]: Expected one item',
     );
   });
+
+  // docs/tasks/T0038c-public-parser-cache.md#decisions: a hand-made tree has no text.
+  it('prints only the header for an empty expression', () => {
+    const error = new FhirPathSemanticError('semantic/unknown-function', 'Unknown function foo', {
+      expression: '',
+      span: spanFromOffsets('', 4, 9),
+    });
+
+    expect(error.format()).toBe(
+      'FhirPathSemanticError [semantic/unknown-function]: Unknown function foo',
+    );
+  });
 });
 
 describe('FhirPathError subclasses', () => {

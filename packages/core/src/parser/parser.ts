@@ -5,13 +5,20 @@ import type { Token, TokenKind } from '../lexer/token.ts';
 import type { ExpressionNode, LiteralNode, TypeSpecifierNode } from './ast.ts';
 import { INFIX_BINDING_POWER, isInfixOperator, POSTFIX_BINDING_POWER } from './precedence.ts';
 
+/**
+ * The deepest expression tree the parser builds, and the compiler and the checks of hand-made
+ * trees accept: 1,000 levels. That bounds a recursive walk, but some evaluation paths still use
+ * several frames per level and can exhaust a small call stack within it (#244).
+ */
+export const MAX_NESTING_DEPTH = 1_000;
+
 /** Options for syntax parsing, independent of evaluation limits. */
 export interface ParseOptions {
   /**
    * Maximum nesting depth (default and maximum 1,000): the levels of the expression tree from the
    * root, which is level 1, down to its deepest node. A parenthesized group counts as a level, and
    * each step of a chain such as `a.b.c`, `a[0][0]` or `a and b and c` nests the steps before it
-   * one level deeper.
+   * one level deeper. Deeper nesting raises `syntax/nesting-limit`.
    */
   readonly maxDepth?: number;
 }
@@ -81,8 +88,12 @@ class Parser {
   constructor(source: string, options: ParseOptions) {
     this.#source = source;
     this.#tokens = tokenize(source);
-    this.#maxDepth = options.maxDepth ?? 1_000;
-    if (!Number.isSafeInteger(this.#maxDepth) || this.#maxDepth < 1 || this.#maxDepth > 1_000) {
+    this.#maxDepth = options.maxDepth ?? MAX_NESTING_DEPTH;
+    if (
+      !Number.isSafeInteger(this.#maxDepth) ||
+      this.#maxDepth < 1 ||
+      this.#maxDepth > MAX_NESTING_DEPTH
+    ) {
       throw new FhirPathSyntaxError(
         'syntax/nesting-limit',
         'Expected maxDepth to be an integer from 1 to 1000',

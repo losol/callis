@@ -5,15 +5,20 @@
  */
 import {
   analyze,
+  type CompileCache,
+  type CompiledExpression,
   compile,
+  createCompileCache,
   DateTimeValue,
   DateValue,
   Decimal,
+  type ExpressionNode,
   evaluate,
   evaluateAsync,
   FhirPathError,
   type FhirPathValue,
   isFhirPathNode,
+  parse,
   parseJson,
   Quantity,
   TimeValue,
@@ -114,6 +119,17 @@ export const addedDay: unknown[] = evaluate(null, '@2020-01-01 + 1.5 days', { st
 export function strictCode(expression: string): string {
   try {
     compile(expression, { strict: true });
+    return '';
+  } catch (error) {
+    if (error instanceof FhirPathError) return error.code;
+    throw error;
+  }
+}
+
+/** The code of the error for a variable that is not known, or '' when the expression compiles. */
+export function variableCode(expression: string): string {
+  try {
+    compile(expression, { knownVariables: ['limit'] });
     return '';
   } catch (error) {
     if (error instanceof FhirPathError) return error.code;
@@ -247,6 +263,59 @@ export function typeName(value: FhirPathValue): string {
   if (value instanceof Quantity) return 'System.Quantity';
   return 'unknown'; // a kind that a later version adds
 }
+
+export const tree: ExpressionNode = parse("name.where(given[0] = 'Ada').given");
+export const fromTree: unknown[] = compile(tree).evaluate(patient);
+
+/** The names of the %variables an expression reads, walked without recursion. */
+export function variablesOf(root: ExpressionNode): string[] {
+  const names = new Set<string>();
+  const pending: ExpressionNode[] = [root];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    switch (node.kind) {
+      case 'Variable':
+        names.add(node.name);
+        break;
+      case 'Member':
+        pending.push(node.target);
+        break;
+      case 'FunctionCall':
+        if (node.target !== null) pending.push(node.target);
+        for (const arg of node.args) pending.push(arg);
+        break;
+      case 'Indexer':
+        pending.push(node.target, node.index);
+        break;
+      case 'Binary':
+        pending.push(node.left, node.right);
+        break;
+      case 'Unary':
+      case 'TypeOperation':
+        pending.push(node.operand);
+        break;
+      case 'This':
+      case 'Index':
+      case 'Total':
+        if (node.target !== null) pending.push(node.target);
+        break;
+      default:
+        break; // a literal, a name, or a kind that a later version adds
+    }
+  }
+  return [...names].sort();
+}
+
+export const handMade: CompiledExpression = compile({
+  kind: 'Member',
+  target: { kind: 'Identifier', name: 'name', delimited: false, span: { start: 0, end: 4 } },
+  name: 'given',
+  delimited: false,
+  span: { start: 0, end: 10 },
+});
+
+export const cache: CompileCache = createCompileCache({ maxSize: 500 });
+export const cachedGiven: unknown[] = evaluate(patient, 'name.given', { cache });
+export const cachedAgain: unknown[] = evaluate(questionnaire, 'name.given', { cache });
 
 /** Keep non-expression errors distinguishable from FHIRPath diagnostics. */
 export function expressionError(): string {

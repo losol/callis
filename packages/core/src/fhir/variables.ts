@@ -17,6 +17,7 @@ import type { ModelProvider } from '../model/model-provider.ts';
 import { type Collection, EMPTY, type Item } from '../runtime/collection.ts';
 import type { EnvironmentLookup } from '../runtime/context.ts';
 import { resourceTypeOf, toInputCollection } from '../runtime/navigation.ts';
+import { isBuiltInVariable } from '../runtime/variables.ts';
 
 /** The value of `%sct`: SNOMED CT. */
 export const SNOMED_CT_URL = 'http://snomed.info/sct';
@@ -54,6 +55,21 @@ export function fhirConstant(name: string): Collection | undefined {
     return [EXTENSION_URL_PREFIX + name.slice(4)];
   }
   return undefined;
+}
+
+/**
+ * Whether every evaluation defines `%name` without the host's variables: `%context` and `%ucum`,
+ * `%resource` and `%rootResource`, and the URL constants of {@link fhirConstant}. The analysis of
+ * the `knownVariables` compile option takes these as known
+ * ([T0038c](https://github.com/losol/callis/blob/main/docs/tasks/T0038c-public-parser-cache.md#decisions)).
+ */
+export function isEnvironmentVariable(name: string): boolean {
+  return (
+    isBuiltInVariable(name) ||
+    name === 'resource' ||
+    name === 'rootResource' ||
+    fhirConstant(name) !== undefined
+  );
 }
 
 /** Whether an item is an input node that holds a resource: an object with a `resourceType`. */

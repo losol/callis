@@ -36,7 +36,7 @@ import * as core from '@callis/core';
 import { ucum } from '@callis/ucum';
 assert.deepEqual(Object.keys(core).sort(), [
   'Decimal', 'MAX_DECIMAL_DIGITS', 'minimalUnitSystem', 'analyze', 'compile', 'evaluate', 'evaluateAsync', 'parseJson', 'JsonNumber',
-  'DateValue', 'DateTimeValue', 'TimeValue', 'Quantity', 'isFhirPathNode',
+  'DateValue', 'DateTimeValue', 'TimeValue', 'Quantity', 'isFhirPathNode', 'parse', 'createCompileCache',
   'FhirPathError', 'FhirPathSyntaxError', 'FhirPathSemanticError', 'FhirPathEvaluationError'
 ].sort());
 const lossless = core.parseJson('{"rows": [{"value": 1.50}]}');
@@ -215,6 +215,31 @@ await assert.rejects(core.evaluateAsync(loop, 'descendants()'), error => error.c
 await assert.rejects(core.evaluateAsync(null, 'Patient.'), error => error.code === 'syntax/unexpected-token');
 assert.throws(() => core.evaluate(null, '1', { hooks: { warning() {} } }), error => error.code === 'eval/invalid-argument');
 assert.throws(() => core.evaluate(null, '1', { limits: { maxDepth: 1 } }), error => error.code === 'eval/invalid-argument');
+// T0038c: the parser's frozen tree, tree input, compiled input, knownVariables and the cache.
+const parsedTree = core.parse("name.where(use = 'official')\\n  .given");
+assert.ok(Object.isFrozen(parsedTree) && Object.isFrozen(parsedTree.target) && Object.isFrozen(parsedTree.span));
+const fromTree = core.compile(parsedTree);
+assert.equal(fromTree.ast, parsedTree);
+assert.equal(fromTree.expression, "name.where(use = 'official')\\n  .given");
+assert.deepEqual(core.evaluate({ name: [{ use: 'official', given: ['Ada'] }] }, fromTree), ['Ada']);
+assert.throws(() => core.evaluate(null, fromTree, { strict: true }), error => error.code === 'eval/invalid-argument');
+assert.throws(() => core.evaluate(null, { ...fromTree }), error => error.code === 'eval/invalid-argument');
+const handMade = core.compile(JSON.parse(JSON.stringify(core.parse('name.given'))));
+assert.equal(handMade.expression, '');
+assert.deepEqual(handMade.evaluate({ name: [{ given: ['Ada'] }] }), ['Ada']);
+let deepTree = { kind: 'Identifier', name: 'a', delimited: false, span: { start: 0, end: 1 } };
+for (let level = 0; level < 100000; level++) deepTree = { kind: 'Member', target: deepTree, name: 'a', delimited: false, span: { start: 0, end: 1 } };
+assert.throws(() => core.compile(deepTree), error => error.code === 'syntax/nesting-limit');
+assert.throws(() => core.parse('a' + '.a'.repeat(50000)), error => error.code === 'syntax/nesting-limit');
+assert.throws(() => core.compile({ kind: 1n, span: { start: 0, end: 1 } }), error => error.code === 'eval/invalid-argument');
+assert.throws(() => core.compile('%limt', { knownVariables: ['limit'] }), error => error.code === 'semantic/undefined-variable');
+const compileCache = core.createCompileCache({ maxSize: 1 });
+assert.deepEqual(core.evaluate({ a: 1 }, 'a', { cache: compileCache }), [1]);
+assert.deepEqual(core.evaluate({ a: 2 }, 'a', { cache: compileCache, variables: { b: 1 } }), [2]);
+assert.equal(compileCache.size, 1);
+assert.deepEqual(await core.evaluateAsync({ b: 3 }, 'b', { cache: compileCache }), [3]);
+assert.equal(compileCache.size, 1);
+assert.throws(() => core.compile('1', { cache: compileCache }), error => error.code === 'eval/invalid-argument');
 ${
   process.argv.includes('--operators')
     ? `
@@ -260,7 +285,9 @@ assert.throws(() => core.evaluate(null, expr, { units: { ...core.minimalUnitSyst
   writeFileSync(
     join(temporary, 'types.mts'),
     `
-import { compile, evaluate, evaluateAsync, Decimal, minimalUnitSystem, parseJson, JsonNumber,
+import { compile, evaluate, evaluateAsync, Decimal, minimalUnitSystem, parseJson, JsonNumber, parse, createCompileCache,
+  type ExpressionNode, type ParseOptions, type CompileCache, type CompileCacheOptions, type CacheOptions,
+  type LiteralNode, type NodeSpan, type FunctionCallNode,
   FhirPathError, FhirPathEvaluationError,
   type CompileOptions, type EvaluateOptions, type CompiledExpression, type JsonValue,
   type PlainQuantity, type UnitSystem, type ModelProvider, type SourceSpan,
@@ -279,12 +306,27 @@ const oneOff: unknown[] = evaluate(null, '1', options);
 const quantity: PlainQuantity = { value: '1.20', unit: 'mg' };
 const error: FhirPathError = new FhirPathEvaluationError('eval/invalid-argument', 'bad option');
 const code: ErrorCode = error.code;
-const span: SourceSpan | undefined = error.span;
+const errorSpan: SourceSpan | undefined = error.span;
 const lossless: JsonValue = parseJson('{"value": 1.50}');
 const number: JsonNumber | undefined = lossless instanceof JsonNumber ? lossless : undefined;
 const text: string | undefined = number?.text;
-// @ts-expect-error AST is deferred
-run.ast;
+const ast: ExpressionNode = run.ast;
+const parseOptions: ParseOptions = { maxDepth: 10 };
+const parsed: ExpressionNode = parse('name.given', parseOptions);
+const recompiled: CompiledExpression = compile(parsed, { knownVariables: ['limit'] });
+const span: NodeSpan = parsed.span;
+function literalText(node: ExpressionNode): string | undefined {
+  if (node.kind === 'Literal') { const literal: LiteralNode = node; return literal.raw; }
+  if (node.kind === 'FunctionCall') { const call: FunctionCallNode = node; return call.name; }
+  return undefined;
+}
+const cacheOptions: CompileCacheOptions = { maxSize: 10 };
+const cache: CompileCache = createCompileCache(cacheOptions);
+const withCache: CacheOptions = { cache };
+const cached: unknown[] = evaluate(null, '1', { ...withCache, units });
+const fromCompiled: FhirPathValue[] = evaluate(null, recompiled, { output: 'typed' });
+// @ts-expect-error evaluate() takes a text or a compiled expression, not a tree
+evaluate(null, parsed);
 const signal: CancellationSignal = new AbortController().signal;
 const limits: EvaluationLimits = { maxRepeatItems: 10, maxCollectionSize: 1000 };
 const terminology: TerminologyProvider = {
@@ -332,8 +374,6 @@ const made: [DateValue, DateTimeValue, TimeValue, Quantity] = [DateValue.create(
   DateTimeValue.create(dateTimeFields), TimeValue.create(timeFields), new Quantity(Decimal.ONE, 'mg')];
 // @ts-expect-error registries are deferred
 compile('1', { functions: {} });
-// @ts-expect-error no public parser yet
-import { parse } from '@callis/core';
 // @ts-expect-error no public runtime wrappers
 import { ModelNode } from '@callis/core';
 type HasModel = 'model' | 'inputType' | 'lenient' extends keyof CompileOptions ? true : never;

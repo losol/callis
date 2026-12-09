@@ -1039,7 +1039,7 @@ describe('public async and hook types', () => {
     expectTypeOf(evaluateAsync(null, '1')).toEqualTypeOf<Promise<unknown[]>>();
     expectTypeOf(compile('1').evaluateAsync(null)).toEqualTypeOf<Promise<unknown[]>>();
     expectTypeOf<keyof CompiledExpression>().toEqualTypeOf<
-      'expression' | 'evaluate' | 'evaluateAsync'
+      'expression' | 'ast' | 'evaluate' | 'evaluateAsync'
     >();
     expectTypeOf<EvaluateOptions['hooks']>().toEqualTypeOf<EvaluationHooks | undefined>();
     expectTypeOf<EvaluateOptions['signal']>().toEqualTypeOf<CancellationSignal | undefined>();

@@ -3,7 +3,7 @@ import { compile } from '../api/compile.ts';
 import { FhirPathSyntaxError } from '../errors/fhirpath-error.ts';
 import type { ExpressionNode } from '../parser/ast.ts';
 import { parse } from '../parser/parser.ts';
-import { checkNesting, childNodes, MAX_COMPILE_DEPTH } from './nesting.ts';
+import { checkNesting, MAX_COMPILE_DEPTH } from './nesting.ts';
 
 function caught(action: () => unknown): unknown {
   try {
@@ -13,25 +13,6 @@ function caught(action: () => unknown): unknown {
   }
   return undefined;
 }
-
-describe('childNodes', () => {
-  it.each<[string, string[]]>([
-    ['a', []],
-    ['%v', []],
-    ['1', []],
-    ['a.b', ['Identifier']],
-    ['a.f(1, 2)', ['Identifier', 'Literal', 'Literal']],
-    ['f(1)', ['Literal']],
-    ['a[1]', ['Identifier', 'Literal']],
-    ['-a', ['Identifier']],
-    ['a and b', ['Identifier', 'Identifier']],
-    ['a is String', ['Identifier']],
-    ['$this', []],
-    ['a.$index', ['Identifier']],
-  ])('gives the sub-expressions of %s', (expression, kinds) => {
-    expect(childNodes(parse(expression)).map((node) => node.kind)).toEqual(kinds);
-  });
-});
 
 // The parser keeps chains within its nesting limit too; the compiler checks again for trees that
 // were built by hand.

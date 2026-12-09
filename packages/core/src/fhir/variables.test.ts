@@ -15,6 +15,7 @@ import {
   createFhirEnvironment,
   enclosingResource,
   fhirConstant,
+  isEnvironmentVariable,
   resourceOf,
   rootResourceOf,
 } from './variables.ts';
@@ -100,6 +101,36 @@ describe('the FHIR URL constants', () => {
 });
 
 // https://hl7.org/fhir/R5/fhirpath.html#variables
+// docs/tasks/T0038c-public-parser-cache.md#decisions: the knownVariables compile option takes the
+// variables that every evaluation defines as known, so analysis agrees with evaluation.
+describe('isEnvironmentVariable', () => {
+  it.each([
+    ['context', true],
+    ['ucum', true],
+    ['resource', true],
+    ['rootResource', true],
+    ['sct', true],
+    ['loinc', true],
+    ['vs-administrative-gender', true],
+    ['ext-patient-birthTime', true],
+    ['vs-', false],
+    ['ext-', false],
+    ['SCT', false],
+    ['us-zip', false],
+    ['constructor', false],
+    ['__proto__', false],
+    ['', false],
+  ])('%s is %s, as evaluation without host variables finds it', (name, defined) => {
+    expect(isEnvironmentVariable(name)).toBe(defined);
+    const evaluated = (): unknown => evaluate(patient, `%\`${name}\``);
+    if (defined) {
+      expect(evaluated).not.toThrow();
+    } else {
+      expect(evaluated).toThrow(expect.objectContaining({ code: 'eval/undefined-variable' }));
+    }
+  });
+});
+
 describe('resources along the parent chain', () => {
   it('finds the resource a node is part of', () => {
     const given = path(patient, ['name', 'given']);

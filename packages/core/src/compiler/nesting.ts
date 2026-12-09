@@ -7,41 +7,14 @@
  * but the compiler also takes trees built by hand. It therefore checks the depth first, without
  * recursion, and raises the parser's stable error instead ([architecture: security and robustness](https://github.com/losol/callis/blob/main/docs/architecture.md#security-and-robustness)).
  */
-import { assertNever } from '../errors/assert-never.ts';
 import { FhirPathSyntaxError } from '../errors/fhirpath-error.ts';
 import { LineTable } from '../lexer/line-table.ts';
 import type { ExpressionNode } from '../parser/ast.ts';
+import { MAX_NESTING_DEPTH } from '../parser/parser.ts';
+import { childNodes } from '../parser/syntax-tree.ts';
 
 /** The deepest expression tree the compiler accepts: the parser's default nesting limit. */
-export const MAX_COMPILE_DEPTH = 1_000;
-
-/** The direct sub-expressions of a node, in source order. */
-export function childNodes(node: ExpressionNode): readonly ExpressionNode[] {
-  switch (node.kind) {
-    case 'Literal':
-    case 'Identifier':
-    case 'Variable':
-      return [];
-    case 'Member':
-      return [node.target];
-    case 'FunctionCall':
-      return node.target === null ? node.args : [node.target, ...node.args];
-    case 'Indexer':
-      return [node.target, node.index];
-    case 'Unary':
-      return [node.operand];
-    case 'Binary':
-      return [node.left, node.right];
-    case 'TypeOperation':
-      return [node.operand];
-    case 'This':
-    case 'Index':
-    case 'Total':
-      return node.target === null ? [] : [node.target];
-    default:
-      return assertNever(node, 'expression node');
-  }
-}
+export const MAX_COMPILE_DEPTH: number = MAX_NESTING_DEPTH;
 
 /**
  * Raises `syntax/nesting-limit` when the tree is deeper than {@link MAX_COMPILE_DEPTH}. Walks the
