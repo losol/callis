@@ -1,6 +1,6 @@
 {
   "name": "@callis/core",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A FHIRPath engine for TypeScript",
   "keywords": [
     "fhirpath",
