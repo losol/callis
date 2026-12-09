@@ -1,5 +1,13 @@
 # @callis/ucum
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [a29fe36]
+- Updated dependencies [fd251c0]
+  - @callis/core@0.5.0
+
 ## 0.1.3
 
 ### Patch Changes
