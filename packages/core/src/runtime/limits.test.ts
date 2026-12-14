@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_LIMITS, evaluate } from '../api/compile.ts';
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import { EMPTY, flatten } from './collection.ts';
-import { checkCollectionSize, type Limits, sizeCounter } from './limits.ts';
+import {
+  checkCollectionSize,
+  checkStringLength,
+  concatStrings,
+  type Limits,
+  sizeCounter,
+} from './limits.ts';
 
-const limits: Limits = { maxRepeatItems: 5_000, maxCollectionSize: 3 };
+const limits: Limits = { maxRepeatItems: 5_000, maxCollectionSize: 3, maxStringLength: 4 };
 
 // docs/architecture.md#security-and-robustness: bounded work.
 describe('the collection size limit', () => {
@@ -35,9 +41,14 @@ describe('the collection size limit', () => {
     expect(flatten([[], []])).toBe(EMPTY);
   });
 
-  // docs/tasks/T0038b-public-async-hooks-limits.md#the-maxcollectionsize-default
+  // docs/tasks/T0038b-public-async-hooks-limits.md#the-maxcollectionsize-default and
+  // #the-maxstringlength-default
   it('has documented finite defaults', () => {
-    expect(DEFAULT_LIMITS).toEqual({ maxRepeatItems: 5_000, maxCollectionSize: 1_000_000 });
+    expect(DEFAULT_LIMITS).toEqual({
+      maxRepeatItems: 5_000,
+      maxCollectionSize: 1_000_000,
+      maxStringLength: 10_000_000,
+    });
     expect(Object.isFrozen(DEFAULT_LIMITS)).toBe(true);
   });
 
@@ -55,5 +66,36 @@ describe('the collection size limit', () => {
     expect(() => evaluate(null, '1 | 2 | 3', { limits: { maxCollectionSize: 2 } })).toThrow(
       expect.objectContaining({ code: 'eval/limit-exceeded' }),
     );
+  });
+});
+
+// docs/architecture.md#security-and-robustness: bounded work.
+describe('the string length limit', () => {
+  const limitExceeded = expect.objectContaining({ code: 'eval/limit-exceeded' });
+
+  it('accepts a length up to the limit and raises eval/limit-exceeded beyond it', () => {
+    expect(() => checkStringLength(4, limits)).not.toThrow();
+    expect(() => checkStringLength(5, limits)).toThrow(FhirPathEvaluationError);
+    expect(() => checkStringLength(5, limits)).toThrow(limitExceeded);
+  });
+
+  it('joins two strings up to the limit, counted in UTF-16 code units', () => {
+    expect(concatStrings('ab', 'cd', limits)).toBe('abcd');
+    expect(concatStrings('', '', limits)).toBe('');
+    expect(() => concatStrings('ab', 'cde', limits)).toThrow(limitExceeded);
+    expect(concatStrings('\u{1F525}', '\u{1F525}', limits)).toBe('\u{1F525}\u{1F525}');
+    expect(() => concatStrings('\u{1F525}\u{1F525}', 'x', limits)).toThrow(limitExceeded);
+  });
+
+  it("checks before it joins, so a result beyond the engine's longest string is no RangeError", () => {
+    // V8 keeps a repeated string as a tree, so these take next to no memory.
+    const long = 'x'.repeat(2 ** 28);
+    expect(() => long + long).toThrow(RangeError);
+    expect(() => concatStrings(long, long, DEFAULT_LIMITS)).toThrow(limitExceeded);
+  });
+
+  it('bounds nothing without limits', () => {
+    expect(() => checkStringLength(Number.MAX_SAFE_INTEGER, undefined)).not.toThrow();
+    expect(concatStrings('abc', 'def', undefined)).toBe('abcdef');
   });
 });

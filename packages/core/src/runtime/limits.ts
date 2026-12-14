@@ -10,6 +10,13 @@
  * input, so these checks bound them too. A check costs one comparison where an item or a list of
  * items is added, never a pass over the items. Results for each item are counted as they arrive
  * ({@link sizeCounter}), so the evaluation stops before it makes the rest of them.
+ *
+ * A String is one item however long it is, so `limits.maxStringLength` bounds its length. It is
+ * checked where a String can become longer than what it is built from, always before it is built:
+ * `&` and `+`, `replace()`, `replaceMatches()`, `upper()` and `lower()`, and `toString()`. Every
+ * other operation gives a part of a String that exists. A function that joins Strings uses
+ * {@link concatStrings}; one that knows the length of its result calls {@link checkStringLength}
+ * first.
  */
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import type { Collection } from './collection.ts';
@@ -23,6 +30,8 @@ export interface Limits {
   readonly maxRepeatItems: number;
   /** The most items any collection that the evaluation builds may have. */
   readonly maxCollectionSize: number;
+  /** The most UTF-16 code units any String that the evaluation builds may have. */
+  readonly maxStringLength: number;
 }
 
 /**
@@ -47,6 +56,33 @@ export function checkCollectionSize(size: number, limits: Limits | undefined): v
       `Expected a collection of at most ${limits.maxCollectionSize} items (limits.maxCollectionSize)`,
     );
   }
+}
+
+/**
+ * Checks the length of a String about to be built.
+ *
+ * @param length - The length in UTF-16 code units, as `String.prototype.length` gives it.
+ * @throws {@link FhirPathEvaluationError} `eval/limit-exceeded` when `length` is more than
+ *   `limits.maxStringLength`.
+ */
+export function checkStringLength(length: number, limits: Limits | undefined): void {
+  if (limits !== undefined && length > limits.maxStringLength) {
+    throw new FhirPathEvaluationError(
+      'eval/limit-exceeded',
+      `Expected a String of at most ${limits.maxStringLength} UTF-16 code units (limits.maxStringLength)`,
+    );
+  }
+}
+
+/**
+ * `left` followed by `right`, checked before it is built.
+ *
+ * @throws {@link FhirPathEvaluationError} `eval/limit-exceeded` when the result would be longer
+ *   than `limits.maxStringLength`.
+ */
+export function concatStrings(left: string, right: string, limits: Limits | undefined): string {
+  checkStringLength(left.length + right.length, limits);
+  return left + right;
 }
 
 /**

@@ -212,6 +212,8 @@ const loop = {};
 loop.self = loop;
 assert.throws(() => core.evaluate(loop, 'descendants()', { limits: { maxCollectionSize: 100 } }), error => error.code === 'eval/limit-exceeded');
 await assert.rejects(core.evaluateAsync(loop, 'descendants()'), error => error.code === 'eval/limit-exceeded');
+assert.throws(() => core.evaluate(null, "'ab' & 'cd'", { limits: { maxStringLength: 3 } }), error => error.code === 'eval/limit-exceeded');
+await assert.rejects(core.evaluateAsync(null, "'x'.repeat($this & $this)"), error => error.code === 'eval/limit-exceeded');
 await assert.rejects(core.evaluateAsync(null, 'Patient.'), error => error.code === 'syntax/unexpected-token');
 assert.throws(() => core.evaluate(null, '1', { hooks: { warning() {} } }), error => error.code === 'eval/invalid-argument');
 assert.throws(() => core.evaluate(null, '1', { limits: { maxDepth: 1 } }), error => error.code === 'eval/invalid-argument');
@@ -328,7 +330,7 @@ const fromCompiled: FhirPathValue[] = evaluate(null, recompiled, { output: 'type
 // @ts-expect-error evaluate() takes a text or a compiled expression, not a tree
 evaluate(null, parsed);
 const signal: CancellationSignal = new AbortController().signal;
-const limits: EvaluationLimits = { maxRepeatItems: 10, maxCollectionSize: 1000 };
+const limits: EvaluationLimits = { maxRepeatItems: 10, maxCollectionSize: 1000, maxStringLength: 1000 };
 const terminology: TerminologyProvider = {
   memberOf: (_coded, _valueSet, context: HookContext): HookResult<boolean> => context.signal === undefined,
   subsumes: (): SubsumptionOutcome => 'equivalent',

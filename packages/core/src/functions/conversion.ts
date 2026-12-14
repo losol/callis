@@ -20,6 +20,7 @@ import {
   type Item,
 } from '../runtime/collection.ts';
 import { asBoolean } from '../runtime/item-conversion.ts';
+import { checkStringLength } from '../runtime/limits.ts';
 import { andThen, type MaybePromise } from '../runtime/maybe-promise.ts';
 import { toSystemValue } from '../runtime/node-value.ts';
 import { asQuantity } from '../runtime/operands.ts';
@@ -29,9 +30,9 @@ import { DateValue } from '../values/datetime/date.ts';
 import { DateTimeValue } from '../values/datetime/datetime.ts';
 import { parseDate, parseDateTime, parseTime } from '../values/datetime/parse.ts';
 import { TimeValue } from '../values/datetime/time.ts';
-import { Decimal } from '../values/decimal/decimal.ts';
+import { Decimal, MAX_DECIMAL_DIGITS } from '../values/decimal/decimal.ts';
 import { isCalendarUnit } from '../values/quantity/calendar-units.ts';
-import { Quantity } from '../values/quantity/quantity.ts';
+import { Quantity, quantityTextLength } from '../values/quantity/quantity.ts';
 import {
   type CallContext,
   defineFunction,
@@ -284,7 +285,8 @@ export const convertsToTimeFunction: FunctionDefinition = convertsToFunction(
  * Quantity. A Decimal keeps its precision (`1.0` is `'1.0'`), dates and times have no `@` or
  * `T` prefix and only their own precision (`@2014-12` is `'2014-12'`), and a quantity writes a
  * UCUM unit quoted and a calendar keyword in the singular without quotes (`1 'wk'`, `1 week`).
- * Anything else, such as a resource, is empty.
+ * Anything else, such as a resource, is empty. A text longer than `limits.maxStringLength` raises
+ * `eval/limit-exceeded`; a String is returned as it is, whatever its length.
  *
  * @see https://hl7.org/fhirpath/N1/#tostring-string
  * @see https://hl7.org/fhirpath/STU3/en/index.html#tostring--string
@@ -296,13 +298,14 @@ export const toStringFunction: FunctionDefinition = conversionFunction(
 );
 
 /**
- * `convertsToString()`: whether `toString()` gives a value.
+ * `convertsToString()`: whether `toString()` gives a value. It depends on the type alone, so this
+ * builds no text and never passes a limit.
  *
  * @see https://hl7.org/fhirpath/N1/#convertstostring-string
  */
 export const convertsToStringFunction: FunctionDefinition = convertsToFunction(
   'convertsToString',
-  convertToString,
+  (value) => (hasText(value) ? value : undefined),
 );
 
 const UNIT_PARAMS: readonly ParamSpec[] = Object.freeze([
@@ -507,28 +510,58 @@ function convertToTime(value: Item): TimeValue | undefined {
   return typeof value === 'string' ? parseTime(value) : undefined;
 }
 
-function convertToString(value: Item): string | undefined {
-  switch (typeof value) {
-    case 'string':
-      return value;
-    case 'boolean':
-      return value ? 'true' : 'false';
-    case 'number':
-      return String(value);
-    default:
-      break;
-  }
-  if (
+/**
+ * More than the longest text of a value without a unit, a Decimal with its sign, a leading zero and
+ * a decimal point, together with the space and the quotes of a unit.
+ */
+const MAX_VALUE_TEXT = MAX_DECIMAL_DIGITS + 10;
+
+/** The System values that `toString()` converts, all with the text of their `toString()`. */
+type WithText =
+  | string
+  | boolean
+  | number
+  | Decimal
+  | DateValue
+  | DateTimeValue
+  | TimeValue
+  | Quantity;
+
+function hasText(value: Item): value is WithText {
+  // TODO(T0028): a Long converts (3.0.0).
+  return (
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    typeof value === 'number' ||
     value instanceof Decimal ||
     value instanceof DateValue ||
     value instanceof DateTimeValue ||
     value instanceof TimeValue ||
     value instanceof Quantity
-  ) {
+  );
+}
+
+function convertToString(
+  value: Item,
+  _args: readonly Collection[],
+  call: CallContext,
+): string | undefined {
+  const limits = call.ctx.limits;
+  if (value instanceof Quantity) {
+    // Its unit can be as long as any String, and escaping can double it, so a text that could pass
+    // the limit is measured before it is built.
+    if (MAX_VALUE_TEXT + 2 * value.unit.length > limits.maxStringLength) {
+      checkStringLength(quantityTextLength(value), limits);
+    }
     return value.toString();
   }
-  // TODO(T0028): a Long converts (3.0.0).
-  return undefined;
+  if (typeof value === 'string' || !hasText(value)) {
+    return typeof value === 'string' ? value : undefined;
+  }
+  // No other text is longer than MAX_VALUE_TEXT, so it is short enough to build first.
+  const text = value.toString();
+  checkStringLength(text.length, limits);
+  return text;
 }
 
 function convertToQuantity(

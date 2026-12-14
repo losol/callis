@@ -11,6 +11,7 @@
  *
  * @see https://hl7.org/fhirpath/STU3/en/#string-manipulation
  */
+import { checkStringLength, concatStrings, type Limits } from '../runtime/limits.ts';
 
 function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
@@ -87,10 +88,19 @@ export function endsWithCharacters(text: string, suffix: string): boolean {
  * `replace()` does ([N1 §5.6.8](https://hl7.org/fhirpath/N1/#replacepattern-string-substitution-string-string)).
  * An empty `pattern` occurs before every character and at the end, so `substitution` surrounds
  * each character: `'abc'` becomes `'xaxbxcx'` for `'x'`.
+ *
+ * @throws {@link FhirPathEvaluationError} `eval/limit-exceeded` before the result is longer than
+ *   `limits.maxStringLength`.
  */
-export function replaceAllCharacters(text: string, pattern: string, substitution: string): string {
+export function replaceAllCharacters(
+  text: string,
+  pattern: string,
+  substitution: string,
+  limits?: Limits,
+): string {
   let result = '';
   if (pattern === '') {
+    checkStringLength(text.length + (characterCount(text) + 1) * substitution.length, limits);
     let position = 0;
     while (position < text.length) {
       const next = advance(text, position, 1);
@@ -105,8 +115,43 @@ export function replaceAllCharacters(text: string, pattern: string, substitution
     offset !== -1;
     offset = findFrom(text, pattern, last)
   ) {
-    result += text.slice(last, offset) + substitution;
+    result = concatStrings(result, text.slice(last, offset), limits);
+    result = concatStrings(result, substitution, limits);
     last = offset + pattern.length;
   }
-  return result + text.slice(last);
+  return concatStrings(result, text.slice(last), limits);
+}
+
+/**
+ * The most UTF-16 code units that one of them becomes in another case: `'ΐ'` is three in upper
+ * case ([Unicode SpecialCasing](https://www.unicode.org/Public/UCD/latest/ucd/SpecialCasing.txt)).
+ */
+const MAX_CASE_GROWTH = 3;
+
+/** How much of a long text {@link changeCase} converts at a time to count the result. */
+const CASE_PIECE = 65_536;
+
+/**
+ * `text` in upper or lower case. A text that could pass `limits.maxStringLength` is first counted
+ * in pieces, so a result beyond the limit is never built. The pieces are as long together as the
+ * whole: the only conversions that depend on the characters around them are between the two forms
+ * of a lower-case sigma, which are equally long, and no surrogate pair changes its length.
+ *
+ * @param convert - `toUpperCase()` or `toLowerCase()` of a text.
+ * @throws {@link FhirPathEvaluationError} `eval/limit-exceeded` when the result would be longer
+ *   than `limits.maxStringLength`.
+ */
+export function changeCase(
+  text: string,
+  convert: (text: string) => string,
+  limits: Limits,
+): string {
+  if (text.length * MAX_CASE_GROWTH > limits.maxStringLength) {
+    let length = 0;
+    for (let offset = 0; offset < text.length; offset += CASE_PIECE) {
+      length += convert(text.slice(offset, offset + CASE_PIECE)).length;
+      checkStringLength(length, limits);
+    }
+  }
+  return convert(text);
 }

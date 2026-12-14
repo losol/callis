@@ -9,14 +9,18 @@
  * Arguments are checked whether or not the input is empty, so an error does not depend on the data.
  * A character is a Unicode scalar value (`characters.ts`), and a regular expression is a JavaScript
  * one with the `u` flag (`regex.ts`); `docs/spec-notes.md` has the details.
+ *
+ * `replace()`, `replaceMatches()`, `upper()` and `lower()` can give a longer String than their input,
+ * so they raise `eval/limit-exceeded` before they build one beyond `limits.maxStringLength`.
  */
 import { type Collection, EMPTY, fromBoolean, type Item } from '../runtime/collection.ts';
 import { asInteger } from '../runtime/item-conversion.ts';
-import { checkCollectionSize } from '../runtime/limits.ts';
+import { checkCollectionSize, concatStrings } from '../runtime/limits.ts';
 import { toSystemValue } from '../runtime/node-value.ts';
 import { singleton } from '../runtime/singleton.ts';
 import {
   advance,
+  changeCase,
   characterCount,
   characters,
   endsWithCharacters,
@@ -65,7 +69,7 @@ function defineStringFunction(
 
 /**
  * Like {@link defineStringFunction}, with the call context first, for the functions that use the
- * evaluation's `regex` hook.
+ * evaluation's limits or its `regex` hook.
  */
 function defineStringCall(
   name: string,
@@ -190,22 +194,22 @@ export const containsFunction: FunctionDefinition = defineStringFunction(
  * so `'ß'` becomes `'SS'`.
  * @see https://hl7.org/fhirpath/N1/#upper-string
  */
-export const upperFunction: FunctionDefinition = defineStringFunction(
+export const upperFunction: FunctionDefinition = defineStringCall(
   'upper',
   [],
   STRING,
-  (text) => [text.toUpperCase()],
+  (call, text) => [changeCase(text, (part) => part.toUpperCase(), call.ctx.limits)],
 );
 
 /**
  * `lower()`: the input in lower case, by the Unicode default conversion with no locale.
  * @see https://hl7.org/fhirpath/N1/#lower-string
  */
-export const lowerFunction: FunctionDefinition = defineStringFunction(
+export const lowerFunction: FunctionDefinition = defineStringCall(
   'lower',
   [],
   STRING,
-  (text) => [text.toLowerCase()],
+  (call, text) => [changeCase(text, (part) => part.toLowerCase(), call.ctx.limits)],
 );
 
 /**
@@ -213,11 +217,13 @@ export const lowerFunction: FunctionDefinition = defineStringFunction(
  * pattern surrounds every character with the substitution: `'abc'.replace('', 'x')` is `'xaxbxcx'`.
  * @see https://hl7.org/fhirpath/N1/#replacepattern-string-substitution-string-string
  */
-export const replaceFunction: FunctionDefinition = defineStringFunction(
+export const replaceFunction: FunctionDefinition = defineStringCall(
   'replace',
   ['pattern', 'substitution'],
   STRING,
-  (text, pattern, substitution) => [replaceAllCharacters(text, pattern, substitution)],
+  (call, text, pattern, substitution) => [
+    replaceAllCharacters(text, pattern, substitution, call.ctx.limits),
+  ],
 );
 
 /**
@@ -247,14 +253,16 @@ export const replaceMatchesFunction: FunctionDefinition = defineStringCall(
     if (regex === '') {
       return [text];
     }
+    const limits = call.ctx.limits;
     let result = '';
     let last = 0;
     for (const match of compileRegex(regex, BASE_FLAGS, call.ctx.hooks.regex).matchAll(text)) {
       const index = match.index ?? 0;
-      result += text.slice(last, index) + expandSubstitution(substitution, match, text);
+      result = concatStrings(result, text.slice(last, index), limits);
+      result = concatStrings(result, expandSubstitution(substitution, match, text, limits), limits);
       last = index + match[0].length;
     }
-    return [result + text.slice(last)];
+    return [concatStrings(result, text.slice(last), limits)];
   },
 );
 
