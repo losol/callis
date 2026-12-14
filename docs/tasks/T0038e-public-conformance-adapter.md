@@ -15,11 +15,12 @@ Measure the published surface: the conformance runner's adapter evaluates throug
 ## Scope
 
 - `tools/conformance/src/engine-adapter.ts` uses the public `analyze()`, `compile()` and `evaluateAsync()` with the `model`, `inputType`, `lenient`, `strict`, `units` and `hooks` options and typed output, and its name in the reports says so.
-- What still needs internals is listed with the reason: the detection of planned functions (the registry), the description of typed values for comparison if the public types do not cover it, and `compileUnchecked()` in the static-analysis soundness test, which is a test tool and not public API.
+- What still needs internals is listed with the reason, in the [tool's README](../../tools/conformance/README.md#plugging-in-an-evaluator). The planned functions and variables are detected with the public `analyze()`, and the public types describe the typed values, so only `compileUnchecked()` is left: in the static-analysis soundness test, which is a test tool and not public API, and in the adapter for the one test with `skipStaticCheck="true"` ([#217](https://github.com/losol/callis/issues/217)), since the public API always runs static analysis.
+- A call of a terminology service function on `%terminologies` is reported as not implemented until [T0032](T0032-fhir-phase2.md) adds it ([#134](https://github.com/losol/callis/issues/134)), because the detection of planned features changes here anyway.
 - The tool's README and the guide's note on how the reports were measured.
 
 ## Acceptance criteria
 
 From the [parent](T0038-public-api-completion.md#acceptance-criteria):
 
-- [ ] Public API conformance matches the internal adapter without losing any baseline entries, including model, strict and async coverage (`pnpm conformance --check`).
+- [x] Public API conformance matches the internal adapter without losing any baseline entries, including model, strict and async coverage (`pnpm conformance --check`).

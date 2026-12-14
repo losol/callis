@@ -11,13 +11,9 @@
  * the same holds for such inputs: a resource without its `resourceType` evaluates as the resource,
  * and a data type on its own as the same element inside a resource.
  */
+import { analyze, type CompileOptions, FhirPathEvaluationError } from '@callis/core';
 import { describe, expect, it } from 'vitest';
-import {
-  analyze,
-  type CompileOptions,
-  compileUnchecked,
-} from '../../../packages/core/src/api/compile.ts';
-import { FhirPathEvaluationError } from '../../../packages/core/src/errors/fhirpath-error.ts';
+import { compileUnchecked } from '../../../packages/core/src/api/compile.ts';
 import { r4 } from '../../../packages/fhir-r4/src/index.ts';
 import { r5 } from '../../../packages/fhir-r5/src/index.ts';
 import { r6 } from '../../../packages/fhir-r6/src/index.ts';
