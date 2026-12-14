@@ -112,10 +112,10 @@ The codes are stable, for programs; the messages are for people and may change:
 | `eval/invalid-argument` | An invalid option, hook answer, regular expression, syntax tree or other argument |
 | `eval/invalid-json` | Text that `parseJson()` cannot parse |
 | `eval/datetime-out-of-range`, `eval/invalid-calendar-unit` | Date/time arithmetic beyond the years 0001 to 9999, or with a unit that is not a time unit it accepts |
-| `eval/async-in-sync` | A promise from a hook or unit provider in `evaluate()` |
+| `eval/async-in-sync` | A promise from a hook in `evaluate()`, or from a unit provider, which is always synchronous, also in `evaluateAsync()` |
 | `eval/aborted`, `eval/limit-exceeded` | An aborted `signal`, or a passed [limit](#async-evaluation-and-hooks) |
 
-FHIRPath gives an empty result, not an error, for what cannot be computed: a division by zero, a result outside the range of its type, or units that do not convert.
+An arithmetic operator without an answer gives an empty result, not an error: a division by zero, a numeric result outside the range of its type, or a sum of quantities whose units do not convert. Date/time arithmetic is the exception: a result before the year 0001 or after 9999, such as `@9999-12-31 + 1 day`, raises `eval/datetime-out-of-range`.
 
 ## Lossless JSON input
 

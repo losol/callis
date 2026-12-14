@@ -36,7 +36,7 @@ Each version has a model package, listed [below](#packages), which the public AP
 npm install @callis/core
 ```
 
-`@callis/core` is ESM only and needs Node.js 22 or later. It is also checked in a production Vite build in Chromium. Deno, Bun and edge workers are not verified yet. The other packages are optional and take `@callis/core` as a peer dependency.
+`@callis/core` is ESM only and needs Node.js 22 or later; to `import` it, a file has to be an ES module, with `"type": "module"` in `package.json` or the extension `.mjs` or `.mts`. It is also checked in a production Vite build in Chromium. Deno, Bun and edge workers are not verified yet. The other packages are optional and take `@callis/core` as a peer dependency.
 
 ## Quick start
 

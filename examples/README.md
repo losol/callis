@@ -13,12 +13,16 @@ Small scripts that use the public API of [`@callis/core`](../packages/core/READM
 
 ## Run one
 
-**In your own project.** Install the packages the example imports, copy the file and run it. Node.js 22.18 or later runs TypeScript files directly:
+**In a project of your own.** Make a project, install the packages the example imports, copy the file into it and run it. Node.js 22.18 or later runs TypeScript files directly:
 
 ```sh
+npm init -y
+npm pkg set type=module
 npm install @callis/core @callis/fhir-r4 @callis/ucum
 node fhir-r4.ts
 ```
+
+The scripts are ES modules, so `package.json` needs `"type": "module"`; `npm init` in npm 11 writes `"commonjs"`, and then Node.js stops at the first `import`. In an existing CommonJS project, leave `type` as it is and save the copy with the extension `.mts` instead, for example `fhir-r4.mts`.
 
 The examples follow the main branch, which can be ahead of the latest release.
 
@@ -30,6 +34,6 @@ node --import ./examples/local-packages.ts examples/fhir-r4.ts
 
 ## Checked in CI
 
-[`packages/core/test/examples.test.ts`](../packages/core/test/examples.test.ts) runs every script against the source and compares what it prints, and `pnpm check:release` runs them in a new project with the packed packages installed. When you add an example, add its expected output to the test and a row to the table above.
+[`packages/core/test/examples.test.ts`](../packages/core/test/examples.test.ts) runs every script against the source and compares what it prints, and `pnpm check:release` runs them against the packed packages, in a project made with the commands above. When you add an example, add its expected output to the test and a row to the table above.
 
 Two other files here are not scripts to run. [public-api.ts](public-api.ts) holds every TypeScript snippet of the guide and the READMEs, which a test keeps identical and executes. [playground/](playground/README.md) is the case library of the [browser playground](https://callis.losol.no/playground/).

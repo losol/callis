@@ -49,7 +49,17 @@ try {
   }
   const consumer = join(temporary, 'consumer');
   mkdirSync(consumer);
-  writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  // The project is made as examples/README.md says, so the documented steps are what is checked:
+  // `npm init` in npm 11 writes "type": "commonjs", with which no example runs.
+  const examplesReadme = readFileSync(join(root, 'examples/README.md'), 'utf8');
+  for (const args of [
+    ['init', '-y'],
+    ['pkg', 'set', 'type=module'],
+  ]) {
+    const command = `npm ${args.join(' ')}`;
+    assert.ok(examplesReadme.includes(`\n${command}\n`), `examples/README.md: missing ${command}`);
+    run('npm', args, consumer);
+  }
   const archives: string[] = [];
   let r6Inventory: unknown;
   for (const name of names) {

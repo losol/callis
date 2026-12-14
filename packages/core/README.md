@@ -16,7 +16,7 @@ A [FHIRPath](https://hl7.org/fhirpath/N1/) engine for TypeScript, with no runtim
 npm install @callis/core
 ```
 
-Add `@callis/fhir-r4`, `@callis/fhir-r5` or `@callis/fhir-r6` for a FHIR model, and `@callis/ucum` for unit conversion.
+Add `@callis/fhir-r4`, `@callis/fhir-r5` or `@callis/fhir-r6` for a FHIR model, and `@callis/ucum` for unit conversion. To `import` them in Node.js, a file has to be an ES module: set `"type": "module"` in `package.json`, which `npm init` may not do, or use the extension `.mjs` or `.mts`.
 
 ## Quick start
 

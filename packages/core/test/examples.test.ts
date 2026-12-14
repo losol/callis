@@ -63,6 +63,9 @@ const OUTPUT: Readonly<Record<string, readonly string[]>> = {
 /** Files in `examples/` that are not scripts to run: the guide's snippets and the loader. */
 const SUPPORT = ['local-packages.ts', 'public-api.ts'];
 
+/** The environment without FORCE_COLOR, which makes `console.log` add colour codes to a pipe too. */
+const { FORCE_COLOR: _, ...env } = process.env;
+
 describe('the runnable examples', () => {
   it.each(Object.entries(OUTPUT))(
     '%s prints what it documents',
@@ -70,7 +73,7 @@ describe('the runnable examples', () => {
       const stdout = execFileSync(
         process.execPath,
         ['--import', './examples/local-packages.ts', `examples/${name}`],
-        { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
       );
       expect(stdout.trimEnd().split('\n')).toEqual(lines);
     },
