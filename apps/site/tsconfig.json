@@ -17,6 +17,6 @@
     "*.ts",
     "../../scripts/roadmap.ts",
     ".react-router/types/**/*",
-    "test/browser"
+    "test"
   ]
 }
