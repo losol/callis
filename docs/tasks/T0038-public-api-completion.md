@@ -57,12 +57,16 @@ The narrowed T0011/T0012 deliver only exists/count/where. Full phase-1 completio
 This is the later target surface, not the initial 0.1 contract. Add each option only with its implemented capability and regression/type tests. Preserve T0025 call shapes and existing exported contracts.
 
 ```ts
-import { compile, evaluate, evaluateAsync, parse } from '@callis/core';
+import { compile, createCompileCache, evaluate, evaluateAsync, parse } from '@callis/core';
 import { r4 } from '@callis/fhir-r4';
 import { ucum } from '@callis/ucum';
 
-// One-off evaluation; compiled expressions are cached internally
+// One-off evaluation; the text is compiled on each call
 const given = evaluate(patient, 'Patient.name.given');
+
+// With a cache that the host makes and keeps, each text is compiled once
+const cache = createCompileCache({ maxSize: 500 });
+const cached = evaluate(patient, 'Patient.name.given', { cache });
 
 // Compile once, evaluate many times
 const isHigh = compile("Observation.value.ofType(Quantity) > 5 'mg/dL'", { model: r4, units: ucum });
@@ -83,8 +87,9 @@ const ast = parse("name.where(use = 'official').given");
 function parse(expression: string, options?: ParseOptions): ExpressionNode;
 function analyze(expression: string | ExpressionNode, options?: CompileOptions): AnalysisResult;
 function compile(expression: string | ExpressionNode, options?: CompileOptions): CompiledExpression;
-function evaluate(input: unknown, expression: string | CompiledExpression, options?: CompileOptions & EvaluateOptions): unknown[];
-function evaluateAsync(input: unknown, expression: string | CompiledExpression, options?: CompileOptions & EvaluateOptions): Promise<unknown[]>;
+function evaluate(input: unknown, expression: string | CompiledExpression, options?: CompileOptions & EvaluateOptions & CacheOptions): unknown[];
+function evaluateAsync(input: unknown, expression: string | CompiledExpression, options?: CompileOptions & EvaluateOptions & CacheOptions): Promise<unknown[]>;
+function createCompileCache(options?: CompileCacheOptions): CompileCache;
 // Overloads return FhirPathValue[] when `output: 'typed'`.
 
 interface CompileOptions {
@@ -95,6 +100,20 @@ interface CompileOptions {
   knownVariables?: readonly string[];    // names of %variables, for compile-time checking (values come via EvaluateOptions.variables)
   strict?: boolean;                      // N1 §11 strict evaluation
   lenient?: { choiceSuffix?: boolean };
+}
+
+interface CacheOptions {
+  cache?: CompileCache;                  // for an expression given as text; no cache by default
+}
+
+interface CompileCacheOptions {
+  maxSize?: number;                      // most compiled expressions kept; default 1,000, 0 turns the cache off
+}
+
+interface CompileCache {
+  readonly maxSize: number;
+  readonly size: number;
+  clear(): void;
 }
 
 interface EvaluateOptions {
@@ -134,7 +153,7 @@ interface CompiledExpression {
   - Model nodes become the underlying JSON. An extension-only primitive comes out as its `_name` object.
 - **`typed`** returns Callis values (`Decimal`, `DateTimeValue`, `Quantity`, `ModelNode` with type information) without loss.
 
-**Compile cache:** calling `evaluate()` with a string uses a bounded LRU cache of compiled expressions. The key is the expression plus the identity of its compile options. Its size is configurable, and it can be turned off.
+**Compile cache:** there is no cache by default, and none at module level. A host makes a bounded LRU cache of compiled expressions with `createCompileCache()` and passes it to `evaluate()` or `evaluateAsync()` as the `cache` option. The key is the expression text, `model` and `units` by identity, and the checked values of the other compile options, so an options object built for each call still finds the compiled expression. Its size is configurable, and 0 turns it off. [T0038c](T0038c-public-parser-cache.md#decisions) records the reasons.
 
 **Stability:** 0.1.0 does not freeze the API. Until 1.0, any public API may change in a minor version, including breaking changes, and that includes the interfaces other packages implement, such as `ModelProvider`. Breaking is a last resort: public API is designed with later tasks in mind, and every breaking change states its reason and the alternatives considered under *Interface changes* in its PR, and is called out in its changeset ([API changes](../../CONTRIBUTING.md#api-changes)). Deciding what is frozen for 1.0 is a separate item in the [roadmap backlog](../roadmap.md#backlog-not-scheduled).
 
