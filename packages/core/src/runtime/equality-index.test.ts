@@ -142,6 +142,23 @@ describe('EqualityIndex', () => {
   });
 });
 
+// A host's unit system can be simpler than the contract asks.
+it('finds equal quantities through a unit system that converts in one direction only', () => {
+  const units: UnitSystem = {
+    ...minimalUnitSystem,
+    compare: (a, from, b, to) => (from === to ? a.compare(b) : undefined),
+    convert: (value, from, to) => {
+      if (from === to) return value;
+      return from === 'cm' && to === 'm' ? value.divide(decimal('100')) : undefined;
+    },
+  };
+  const filler = range(20, (index) => `other ${index}`);
+  const variables = { a: [literal("1 'm'"), literal("100 'cm'"), ...filler] };
+  expect(evaluate(null, '%a.distinct().count()', { variables, units })).toEqual([21]);
+  expect(evaluate(null, '%a.isDistinct()', { variables, units })).toEqual([false]);
+  expect(evaluate(null, '(%a | {}).count()', { variables, units })).toEqual([21]);
+});
+
 // https://github.com/losol/callis/issues/190: the point of the index. Counted, not timed.
 describe('the work of EqualityIndex', () => {
   const COUNT = 2000;

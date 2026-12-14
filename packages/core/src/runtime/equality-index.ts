@@ -154,7 +154,8 @@ export class EqualityIndex {
     if (relation === 'none') {
       return EMPTY;
     }
-    // An equal value in the other unit is a Decimal, so this conversion ends and keeps every digit.
+    // A value that is equal is the exact result of this conversion. If the result had to be rounded,
+    // no Decimal in that unit is equal, and the candidates do not match either.
     const amount =
       relation === 'exact' ? units.convert(toDecimal(slot.amount), slot.group, name) : undefined;
     return amount === undefined ? group.items : (group.byKey.get(numberKey(amount)) ?? EMPTY);
@@ -197,14 +198,24 @@ function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
 /**
  * How two units relate. The unit system decides it for the units, whatever the values are, so the
  * value 1 stands for all
- * ([quantity equality](https://hl7.org/fhirpath/STU3/en/index.html#quantity-equality)).
+ * ([quantity equality](https://hl7.org/fhirpath/STU3/en/index.html#quantity-equality)). Asked in
+ * both directions, because the index does not know which operand it looks up.
  */
 function relate(a: string, b: string, units: UnitSystem): UnitRelation {
   const one = Decimal.ONE;
-  if (quantityEquals(new Quantity(one, a), new Quantity(one, b), units) === undefined) {
+  const directions = [
+    [a, b],
+    [b, a],
+  ] as const;
+  const isUnrelated = directions.every(
+    ([x, y]) => quantityEquals(new Quantity(one, x), new Quantity(one, y), units) === undefined,
+  );
+  if (isUnrelated) {
     return 'none';
   }
-  return units.compare?.(one, a, one, b) === undefined ? 'rounded' : 'exact';
+  return directions.every(([x, y]) => units.compare?.(one, x, one, y) !== undefined)
+    ? 'exact'
+    : 'rounded';
 }
 
 /**
