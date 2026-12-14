@@ -10,10 +10,13 @@ import { ModelNode } from '../model/model-node.ts';
 import type { ModelProvider, ModelTypeInfo } from '../model/model-provider.ts';
 import type { Collection, Item } from '../runtime/collection.ts';
 import {
+  type CollectionPair,
+  childrenEquivalent,
   type EquivalenceContext,
-  equivalent,
-  itemEquivalent,
+  type EquivalenceSteps,
+  itemEquivalence,
   type ModelEquivalence,
+  nestedEquivalence,
 } from '../runtime/equality.ts';
 import { navigateChildren } from '../runtime/navigation.ts';
 
@@ -47,7 +50,7 @@ export const fhirEquivalence: ModelEquivalence = (left, right, ctx) => {
     return undefined;
   }
   if (isTypeOrSubtype(model, type, 'Coding')) {
-    return codingEquivalent(childrenByName(left, ctx), childrenByName(right, ctx), ctx);
+    return codingEquivalence(childrenByName(left, ctx), childrenByName(right, ctx), ctx);
   }
   if (isTypeOrSubtype(model, type, 'CodeableConcept')) {
     return codingsIntersect(
@@ -56,7 +59,7 @@ export const fhirEquivalence: ModelEquivalence = (left, right, ctx) => {
       ctx,
     );
   }
-  return elementsEquivalent(childrenByName(left, ctx), childrenByName(right, ctx), ctx);
+  return elementsEquivalence(childrenByName(left, ctx), childrenByName(right, ctx), ctx);
 };
 
 function isTypeOrSubtype(model: ModelProvider, type: ModelTypeInfo, name: string): boolean {
@@ -80,39 +83,59 @@ function childrenByName(node: ModelNode, ctx: EquivalenceContext): ReadonlyMap<s
   return groups;
 }
 
-function codingEquivalent(
+function codingEquivalence(
   left: ReadonlyMap<string, Collection>,
   right: ReadonlyMap<string, Collection>,
   ctx: EquivalenceContext,
-): boolean {
+): boolean | EquivalenceSteps {
+  const nested: CollectionPair[] = [];
   return (
-    equivalent(left.get('system') ?? NO_ITEMS, right.get('system') ?? NO_ITEMS, ctx) &&
-    equivalent(left.get('code') ?? NO_ITEMS, right.get('code') ?? NO_ITEMS, ctx)
+    childrenEquivalent(
+      left.get('system') ?? NO_ITEMS,
+      right.get('system') ?? NO_ITEMS,
+      nested,
+      ctx,
+    ) &&
+    childrenEquivalent(left.get('code') ?? NO_ITEMS, right.get('code') ?? NO_ITEMS, nested, ctx) &&
+    nestedEquivalence(nested, ctx)
   );
 }
 
 /** Whether some coding of one is equivalent to some coding of the other. */
-function codingsIntersect(left: Collection, right: Collection, ctx: EquivalenceContext): boolean {
-  return left.some((a) => right.some((b) => itemEquivalent(a, b, ctx)));
+function* codingsIntersect(
+  left: Collection,
+  right: Collection,
+  ctx: EquivalenceContext,
+): EquivalenceSteps {
+  for (const a of left) {
+    for (const b of right) {
+      const step = itemEquivalence(a, b, ctx);
+      if (typeof step === 'boolean' ? step : yield step) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** All elements equivalent, ignoring `id`; both must have values for the same elements. */
-function elementsEquivalent(
+function elementsEquivalence(
   left: ReadonlyMap<string, Collection>,
   right: ReadonlyMap<string, Collection>,
   ctx: EquivalenceContext,
-): boolean {
+): boolean | EquivalenceSteps {
+  const nested: CollectionPair[] = [];
   let count = 0;
   for (const [name, items] of left) {
     if (name === 'id') {
       continue;
     }
     const other = right.get(name);
-    if (other === undefined || !equivalent(items, other, ctx)) {
+    if (other === undefined || !childrenEquivalent(items, other, nested, ctx)) {
       return false;
     }
     count++;
   }
   const rightCount = right.has('id') ? right.size - 1 : right.size;
-  return count === rightCount;
+  return count === rightCount && nestedEquivalence(nested, ctx);
 }

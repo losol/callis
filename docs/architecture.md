@@ -256,6 +256,7 @@ Line coverage for the core (excluding generated code) is reported in CI with a t
   - a `Decimal` has at most 10,000 digits and a scale of at most 10,000. Arithmetic beyond that is overflow or underflow and gives empty, as FHIRPath 3.0.0 requires, instead of growing without limit ([T0004](tasks/T0004-decimal.md#design-notes))
   - `repeat()` deduplicates per the spec, which only guarantees termination for projections that navigate a finite input tree. A value-generating projection such as `'x'.repeat($this & 'x')` never runs out of new items.
   - every evaluation therefore has finite default limits, `limits.maxRepeatItems` (5,000) and `limits.maxCollectionSize` (1,000,000, checked wherever a collection grows, which also ends `descendants()` on a host object graph with a cycle), and exceeding them raises `eval/limit-exceeded` in both sync and async mode ([T0042](tasks/T0042-fn-projection-completion.md), [T0038b](tasks/T0038b-public-async-hooks-limits.md#the-maxcollectionsize-default))
+  - comparing complex values (`=`, `~` and the functions that use them) keeps its own stack instead of recursing, and stops at 10,000 levels of nested values with `eval/limit-exceeded`, which ends a comparison of two object graphs that each contain a cycle ([spec notes](spec-notes.md#complex-values-nested-without-end))
   - async evaluations can be cancelled with a signal ([T0021](tasks/T0021-hooks-async.md#sync-and-async))
 - **Errors** never include input data beyond the expression text, so diagnostics are safe to log.
 
