@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -310,6 +311,18 @@ export async function check() {
     "import { check } from './contract.mjs'; console.log(await check());",
   );
   run(process.execPath, ['--enable-source-maps', 'node.mjs'], consumer);
+  // T0038f: the examples, and the snippets of the READMEs and the guide, run in a new project with
+  // the packages installed, as examples/README.md says. local-packages.ts is for a clone only.
+  // packages/core/test/examples.test.ts checks what each one prints.
+  const examples = readdirSync(join(root, 'examples')).filter(
+    (name) => name.endsWith('.ts') && name !== 'local-packages.ts',
+  );
+  assert.ok(examples.includes('plain-json.ts') && examples.includes('public-api.ts'));
+  for (const name of examples) {
+    cpSync(join(root, 'examples', name), join(consumer, name));
+    const printed = run(process.execPath, [name], consumer);
+    assert.ok(name === 'public-api.ts' || printed !== '', `${name}: printed nothing`);
+  }
   writeFileSync(
     join(consumer, 'types.mts'),
     `
@@ -403,7 +416,7 @@ compile('id', {functions: {}});
     );
   }
   console.log(
-    `${names.length} tarballs: offline strict-peer install, full licenses/notices, Node ESM, TypeScript and production Vite/Chromium PASS.`,
+    `${names.length} tarballs: offline strict-peer install, full licenses/notices, Node ESM, ${examples.length} examples, TypeScript and production Vite/Chromium PASS.`,
   );
 } finally {
   rmSync(temporary, { recursive: true, force: true });

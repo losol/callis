@@ -47,6 +47,9 @@ import {
   patient,
   quantityJson,
   remoteName,
+  rounded,
+  roundedDose,
+  sameMass,
   selectedGiven,
   someFalse,
   startExtension,
@@ -55,13 +58,17 @@ import {
   suffixedUnit,
   traced,
   tree,
+  triggeredBy,
+  twoWeeks,
   typeName,
   uniqueGiven,
   unknownFunction,
+  unrelatedUnits,
   variable,
   variableCode,
   variablesOf,
   weighed,
+  weightUnit,
   withGrace,
   withoutAda,
 } from '../../../examples/public-api.ts';
@@ -124,10 +131,23 @@ describe('public guide examples', () => {
     expect(elementDiagnostics).toEqual([
       expect.objectContaining({ severity: 'error', code: 'semantic/unknown-element' }),
     ]);
+    expect(weightUnit).toEqual(['lbs']);
     expect(suffixedUnit).toEqual(['lbs']);
     expect(alertLabel).toEqual(['SpO2 low']);
     expect(startsLater).toEqual([true]);
     expect(startExtension).toEqual(['https://example.org/precision']);
+    expect(triggeredBy).toEqual([['semantic/unknown-element'], [], []]);
+  });
+
+  // docs/tasks/T0038f-phase-1-documentation.md
+  it('runs the unit and math examples', () => {
+    expect(sameMass).toEqual([true]);
+    expect(unrelatedUnits).toEqual([]);
+    expect(twoWeeks).toEqual([true]);
+    expect(rounded).toEqual([12.35, 1024, 7]);
+    expect(roundedDose).toEqual([
+      { value: '2.4', unit: 'mg', system: 'http://unitsofmeasure.org', code: 'mg' },
+    ]);
   });
 
   it('runs the quick start, exact rendering and error examples', () => {

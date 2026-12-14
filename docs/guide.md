@@ -1,6 +1,20 @@
-# Using the minimal public API
+# Using the public API
 
-Callis evaluates JSON, without a model or with a FHIR model, synchronously or [asynchronously with host hooks](#async-evaluation-and-hooks). The initial API is intentionally small; it is not full phase-1 FHIRPath conformance. See the [conformance reports](https://callis.losol.no/conformance/r5) for measured support and the [roadmap](roadmap.md) for remaining work. No release is implied by the examples below.
+Callis evaluates FHIRPath on JSON, without a model or with a FHIR R4, R5 or R6 model, synchronously or [asynchronously with host hooks](#async-evaluation-and-hooks). This guide covers the whole public API of `@callis/core`. It follows the main branch, which can be ahead of the latest release; the [changelog](../packages/core/CHANGELOG.md) says what each version added.
+
+| You want to | Read |
+| --- | --- |
+| Evaluate an expression | [Evaluate or compile](#evaluate-or-compile), [options and results](#options-and-results), [errors](#errors) |
+| Know which operators and functions there are | [Operators and functions](#operators-and-functions) |
+| Use FHIR types, choice elements and extensions | [FHIR models](#fhir-models) |
+| Keep decimals exact and convert units | [Exact Decimal rendering](#exact-decimal-rendering), [lossless JSON input](#lossless-json-input), [units](#units) |
+| Get values with their types | [Output modes](#output-modes) |
+| Resolve references, use a terminology service, cancel or limit an evaluation | [Async evaluation and hooks](#async-evaluation-and-hooks) |
+| Check expressions before they run, or build a tool | [Static analysis and strict mode](#static-analysis-and-strict-mode), [syntax trees and the compile cache](#syntax-trees-and-the-compile-cache) |
+| Know what is supported, and what is not yet | [Support and limits](#support-and-limits) |
+| Look up an export | [API reference](#api-reference) |
+
+The [examples](../examples/README.md) are complete scripts to run, and the [playground](https://callis.losol.no/playground/) evaluates expressions in your browser. The snippets below are executed by the tests of the repository.
 
 ## Evaluate or compile
 
@@ -22,7 +36,9 @@ These return `['Ada', 'Mina']` and `['Ada']`. Every evaluation returns a fresh a
 
 | Option | Where | Meaning |
 | --- | --- | --- |
-| `units?: UnitSystem` | compile / one-off evaluate | Pure synchronous unit provider; defaults to `minimalUnitSystem`. The existing `@callis/ucum` provider implements this contract for UCUM support. |
+| `units?: UnitSystem` | compile / one-off evaluate | Pure synchronous unit provider; defaults to `minimalUnitSystem`. `ucum` from `@callis/ucum` adds full UCUM conversion ([units](#units)). |
+| `model?`, `inputType?`, `lenient?` | compile / one-off evaluate | The FHIR model, the type of the input and the accepted deviations from the specification ([FHIR models](#fhir-models)). |
+| `strict?: boolean` | compile / one-off evaluate | Strict evaluation: more expressions are rejected when they are compiled; off by default ([strict mode](#static-analysis-and-strict-mode)). |
 | `knownVariables?: readonly string[]` | compile / one-off evaluate | The names of the variables the evaluations supply, so a `%name` that is neither one of them nor an environment variable is reported when the expression is compiled ([static analysis](#static-analysis-and-strict-mode)). |
 | `cache?: CompileCache` | one-off evaluate with a text | A cache from `createCompileCache()` that keeps compiled expressions for reuse ([compile cache](#syntax-trees-and-the-compile-cache)). |
 | `variables?: Readonly<Record<string, unknown>>` | each evaluation | Own properties keyed by names without `%`. Null and undefined values are defined empty variables; an absent variable raises `eval/undefined-variable`. `context` and `ucum` cannot be redefined; a variable named like a FHIR variable (`resource`, `sct`, …) hides it. |
@@ -36,6 +52,8 @@ These return `['Ada', 'Mina']` and `['Ada']`. Every evaluation returns a fresh a
 | `concurrency?: number` | each evaluation | In `evaluateAsync()`, the most hook calls at once for the items of one collection; 8 by default, `Infinity` for no limit. |
 | `now?: Date \| (() => Date)` | each evaluation | The time of `now()`, `today()` and `timeOfDay()`; the host's clock by default. |
 | `limits?: EvaluationLimits` | each evaluation | `maxRepeatItems` (5,000) and `maxCollectionSize` (1,000,000); beyond either, `eval/limit-exceeded`. |
+
+An option that does not exist raises `eval/invalid-argument`, so a misspelled one is never ignored.
 
 ```ts
 export const variable: unknown[] = compile('%value').evaluate(null, { variables: { value: 'hello' } });
@@ -54,7 +72,7 @@ The first result is `['9007199254740993.1200']`; the second preserves `"value":"
 
 This option cannot recover digits already lost through `JSON.parse` or a JavaScript numeric literal. Navigated input numbers remain numbers even when `decimalOutput` is `'string'`; the option renders evaluator Decimal values, not every numeric property recursively. Supply an exact `Decimal` value through a variable when the caller already has one. Arbitrary non-JSON host objects, cyclic objects and BigInts are not promised JSON serialization by this API.
 
-## Errors and synchronous behavior
+## Errors
 
 ```ts
 import { FhirPathError } from '@callis/core';
@@ -70,9 +88,34 @@ export function expressionError(): string {
 }
 ```
 
-Callis errors throw synchronously. `FhirPathSyntaxError` describes invalid syntax; `FhirPathSemanticError` describes compile-time problems such as unknown functions or wrong arity, with `diagnostics`; `FhirPathEvaluationError` describes evaluation failures. All extend `FhirPathError`, with a stable `code`, human-readable `message`, optional `span` and `expression`, and `format()` for an error panel. A span uses UTF-16 offsets, an exclusive `end`, and 1-based `line` and `column`. Not every error has a source span, for example an invalid option.
+`compile()` and `evaluate()` throw; `evaluateAsync()` rejects its promise with the same errors. `FhirPathSyntaxError` describes invalid syntax; `FhirPathSemanticError` describes compile-time problems such as unknown functions or wrong arity, with `diagnostics`; `FhirPathEvaluationError` describes evaluation failures. All extend `FhirPathError`, with a stable `code`, human-readable `message`, optional `span` and `expression`, and `format()` for an error panel. A span uses UTF-16 offsets, an exclusive `end`, and 1-based `line` and `column`. Not every error has a source span, for example an invalid option.
 
 Catch `FhirPathError` for expression diagnostics and keep other errors separate. JSON parsing is the caller's responsibility: a `JSON.parse` syntax error is not a FHIRPath error, while `parseJson()` below raises `eval/invalid-json`. Exceptions thrown by input accessors or a custom unit provider propagate; they are not converted to empty results. `UnitSystem` must be pure and synchronous. A thenable returned by one of its methods raises `eval/async-in-sync` rather than leaking a Promise.
+
+The codes are stable, for programs; the messages are for people and may change:
+
+| Code | Raised for |
+| --- | --- |
+| `syntax/unexpected-token`, `syntax/unexpected-character` | Text that is not a FHIRPath expression |
+| `syntax/unterminated-string`, `syntax/unterminated-comment`, `syntax/invalid-escape`, `syntax/invalid-date-literal` | A malformed string, comment or date/time literal |
+| `syntax/nesting-limit` | An expression nested more than 1,000 levels deep |
+| `semantic/unknown-function`, `semantic/wrong-arity` | A function that does not exist, or a wrong number of arguments |
+| `semantic/unknown-element`, `semantic/unknown-type` | An element or input type that the model does not define; as a warning, a type in `is`, `as` or `ofType()` that does not resolve |
+| `semantic/type-mismatch`, `semantic/invalid-argument` | An operand, input or argument that can never be accepted, or one that is not a type name where one is needed |
+| `semantic/undefined-variable` | A variable that `knownVariables` does not list |
+| `semantic/singleton-expected`, `semantic/unordered-collection` | In strict mode, a value that may repeat where one item is needed, or an order-dependent operation on an unordered collection |
+| `semantic/fraction-ignored` | As a warning, date/time arithmetic that ignores the fraction of a quantity |
+| `eval/singleton-expected` | More than one item where one is needed |
+| `eval/type-mismatch` | A value of a type that the operator or function does not take |
+| `eval/undefined-variable`, `eval/unknown-type` | A variable the evaluation does not define, or a type that does not resolve |
+| `eval/invalid-literal` | A literal with an impossible value, such as `@2020-13-01`, or an Integer outside the 32-bit range |
+| `eval/invalid-argument` | An invalid option, hook answer, regular expression, syntax tree or other argument |
+| `eval/invalid-json` | Text that `parseJson()` cannot parse |
+| `eval/datetime-out-of-range`, `eval/invalid-calendar-unit` | Date/time arithmetic beyond the years 0001 to 9999, or with a unit that is not a time unit it accepts |
+| `eval/async-in-sync` | A promise from a hook or unit provider in `evaluate()` |
+| `eval/aborted`, `eval/limit-exceeded` | An aborted `signal`, or a passed [limit](#async-evaluation-and-hooks) |
+
+FHIRPath gives an empty result, not an error, for what cannot be computed: a division by zero, a result outside the range of its type, or units that do not convert.
 
 ## Lossless JSON input
 
@@ -86,11 +129,25 @@ export const lossless: unknown[] = evaluate(parseJson('{"value": 1.50}'), 'value
 });
 ```
 
-This gives `['1.50']`; without `decimalOutput: 'string'`, `[1.5]`. A result that is an object keeps its `JsonNumber` values; `JSON.stringify()` writes them as numbers, and `String(number)` gives the text. Invalid text raises `eval/invalid-json` with the offset of the problem. Parsing is not limited by the call stack. A `__proto__` key becomes an own property, as with `JSON.parse`. `parseJson` is not in releases up to 0.2.0.
+This gives `['1.50']`; without `decimalOutput: 'string'`, `[1.5]`. A result that is an object keeps its `JsonNumber` values; `JSON.stringify()` writes them as numbers, and `String(number)` gives the text. Invalid text raises `eval/invalid-json` with the offset of the problem. Parsing is not limited by the call stack. A `__proto__` key becomes an own property, as with `JSON.parse`.
+
+## Units
+
+A Quantity is an exact Decimal with a unit: a UCUM unit in quotes, such as `5 'mg'`, or a calendar duration, such as `2 weeks`. The built-in unit system, `minimalUnitSystem`, relates identical units, calendar durations and the UCUM time units, which needs no table. For every other conversion, pass `ucum` from [`@callis/ucum`](../packages/ucum/README.md):
+
+```ts
+import { ucum } from '@callis/ucum';
+
+export const sameMass: unknown[] = evaluate(null, "1 'kg' = 1000 'g'", { units: ucum });
+export const unrelatedUnits: unknown[] = evaluate(null, "1 'kg' = 1000 'g'");
+export const twoWeeks: unknown[] = evaluate(null, '2 weeks = 14 days');
+```
+
+These give `[true]`, `[]` and `[true]`: units that the unit system cannot relate make `=`, the comparisons and `+` empty, and `~` false. With `ucum`, `*` and `/` combine units too, such as `'cm'` and `'cm'` into `'cm2'`. With a [FHIR model](#fhir-models), a FHIR `Quantity` with a UCUM code takes part like a literal. The units `year` and `'a'`, and `month` and `'mo'`, are only equivalent (`~`), never equal, because a calendar year varies in length, and date/time arithmetic only takes the calendar durations for them. A host can also implement `UnitSystem` itself.
 
 ## Static analysis and strict mode
 
-`analyze(expression: string, options?: CompileOptions): AnalysisResult` reports the problems of an expression without compiling it, for editors and other tooling. `diagnostics` lists them in source order, each with a `severity`, a stable `code`, a `message` for people, a `span` where the expression has one, and sometimes a `hint` with a suggested rewrite. An error is what `compile()` and `evaluate()` throw as `FhirPathSemanticError`, with the same list in its `diagnostics`; a syntax error is a diagnostic with its `syntax/…` code. A warning leaves the expression valid.
+`analyze(expression: string | ExpressionNode, options?: CompileOptions): AnalysisResult` reports the problems of an expression without compiling it, for editors and other tooling. `diagnostics` lists them in source order, each with a `severity`, a stable `code`, a `message` for people, a `span` where the expression has one, and sometimes a `hint` with a suggested rewrite. An error is what `compile()` and `evaluate()` throw as `FhirPathSemanticError`, with the same list in its `diagnostics`; a syntax error is a diagnostic with its `syntax/…` code. A warning leaves the expression valid.
 
 ```ts
 import { analyze } from '@callis/core';
@@ -213,6 +270,7 @@ export const weight: Readonly<Record<string, unknown>> = {
   resourceType: 'Observation',
   valueQuantity: { value: 185, unit: 'lbs', system: 'http://unitsofmeasure.org', code: '[lb_av]' },
 };
+export const weightUnit: unknown[] = evaluate(weight, 'Observation.value.unit', { model: r4 });
 export const suffixedUnit: unknown[] = evaluate(weight, 'Observation.valueQuantity.unit', {
   model: r4,
   lenient: { choiceSuffix: true },
@@ -224,13 +282,35 @@ export const alertLabel: unknown[] = evaluate(
 );
 ```
 
-These give `['lbs']` and `['SpO2 low']`. Results stay plain: a FHIR primitive comes out as its JSON value, and one that has only extensions as its `_name` object.
+These give `['lbs']` twice, and `['SpO2 low']`. Results stay plain: a FHIR primitive comes out as its JSON value, and one that has only extensions as its `_name` object.
 
-**Versions.** The engine has no version-specific code; R4, R5 and R6 differ only in the providers' data. R4 (4.0.1) and R5 (5.0.0) are measured with the HL7 test suites ([R4 report](https://callis.losol.no/conformance/r4), [R5 report](https://callis.losol.no/conformance/r5)). R6 is best effort: `r6` is built from the draft [`6.0.0-snapshot1`](https://hl7.org/fhir/6.0.0-snapshot1/fhirpath.html), not final R6, and the engine's own tests evaluate with it. There is no official R6 FHIRPath suite, so there is no R6 conformance result. Known gaps of R6 in Callis: the Type Factory (`%factory`), General Service API (`%server`) and Terminology Service API (`%terminologies`), which the draft moved to an HL7 incubator guide and which wait for that guide to be published ([T0032](tasks/T0032-fhir-phase2.md) adds the R4 and R5 ones), and the new `weight()` function, which waits for final R6; `%profile` can be passed as a variable. The [roadmap](roadmap.md#fhir-versions) lists every difference between the draft and R5 and how each is handled.
+**Versions.** The engine has no version-specific code; R4, R5 and R6 differ only in the providers' data. `Observation.triggeredBy`, for example, is new in R5:
+
+```ts
+import { r5 } from '@callis/fhir-r5';
+
+export const triggeredBy: string[][] = [r4, r5, r6].map((model) =>
+  analyze('triggeredBy.type', { model, inputType: 'Observation' }).diagnostics.map(({ code }) => code),
+);
+```
+
+This gives `[['semantic/unknown-element'], [], []]`. R4 (4.0.1) and R5 (5.0.0) are measured with the HL7 test suites ([R4 report](https://callis.losol.no/conformance/r4), [R5 report](https://callis.losol.no/conformance/r5)). R6 is best effort: `r6` is built from the draft [`6.0.0-snapshot1`](https://hl7.org/fhir/6.0.0-snapshot1/fhirpath.html), not final R6, and the engine's own tests evaluate with it. There is no official R6 FHIRPath suite, so there is no R6 conformance result. Known gaps of R6 in Callis: the Type Factory (`%factory`), General Service API (`%server`) and Terminology Service API (`%terminologies`), which the draft moved to an HL7 incubator guide and which wait for that guide to be published ([T0032](tasks/T0032-fhir-phase2.md) adds the R4 and R5 ones), and the new `weight()` function, which waits for final R6; `%profile` can be passed as a variable. The [roadmap](roadmap.md#fhir-versions) lists every difference between the draft and R5 and how each is handled.
+
+A provider is immutable metadata, not a FHIR validator and not a set of resource classes. Tools can read it directly: `getType(name)` gives a type, and `getElement(type, name)` one of its elements, with the types it may have.
 
 ## Async evaluation and hooks
 
 Some functions need the host. `resolve()` asks it for a reference that is not in the data, `memberOf()`, `subsumes()` and `subsumedBy()` ask a terminology provider, `conformsTo()` a profile validator, `htmlChecks()` a narrative checker, and `trace()` sends its output to it. The host supplies these as hooks with the `hooks` evaluation option; without its hook, a function gives empty, and `trace()` only returns its input. A `regex` hook replaces JavaScript's backtracking `RegExp` in `matches()` and `replaceMatches()` with an engine of the host's choice, such as one without catastrophic backtracking.
+
+| Hook | Backs | Answers |
+| --- | --- | --- |
+| `resolve(reference, context)` | `resolve()`, for a reference that is not in the data | The resource as JSON |
+| `terminology.memberOf(coded, valueSet, context)` | `memberOf()` | Whether the code is in the value set |
+| `terminology.subsumes(a, b, context)` | `subsumes()`, `subsumedBy()` | `'equivalent'`, `'subsumes'`, `'subsumed-by'` or `'not-subsumed'` |
+| `conformsTo(value, profile, context)` | `conformsTo()` | Whether the value conforms to the profile |
+| `htmlChecks(html, context)` | `htmlChecks()` | Whether the narrative follows FHIR's rules |
+| `regex(pattern, flags)` | `matches()`, `replaceMatches()` | A matcher with `test()` and `matchAll()`; always synchronous |
+| `trace(event)` | `trace()` | Nothing; it receives the name and the values |
 
 `evaluateAsync()` and `CompiledExpression.evaluateAsync()` take the options of `evaluate()` and return a promise, so a hook may answer with one, for example from `fetch()`:
 
@@ -432,32 +512,67 @@ import { type CompileCache, createCompileCache } from '@callis/core';
 
 export const cache: CompileCache = createCompileCache({ maxSize: 500 });
 export const cachedGiven: unknown[] = evaluate(patient, 'name.given', { cache });
-export const cachedAgain: unknown[] = evaluate(questionnaire, 'name.given', { cache });
+export const cachedAgain: unknown[] = evaluate(referring, 'name.given', { cache });
 ```
 
 These give `['Ada', 'Mina']` and `[]`, and `cache.size` is `1`: the second call reused the expression the first compiled. A compiled expression is reused only with the same text and compile options: the same `model` and `units` objects, by identity, and the same `strict`, `inputType`, `lenient` and `knownVariables` values. The evaluation options play no part, so options built for each call, with their own `variables`, still share the cache. An expression that fails to compile is not kept. A cache keeps at most `maxSize` compiled expressions, 1,000 by default, and forgets the least recently used one first; `maxSize: 0` turns it off, and `cache.clear()` empties it, for example to release a model that is no longer used. There is no cache by default, so the host decides how long compiled expressions, and the models they refer to, stay in memory; one cache can serve overlapping `evaluateAsync()` calls.
 
-## Current support and deferred API
+## Operators and functions
 
-Paths, on plain JSON or with a [FHIR model](#fhir-models), literals, indexing, Boolean logic, unary polarity and type operations are available. The built-in functions are `not`, `is`, `as`, `where`, `select`, `repeat`, `ofType`, `exists`, `count`, `empty`, `all`, `allTrue`, `anyTrue`, `allFalse`, `anyFalse`, `subsetOf`, `supersetOf`, `distinct`, `isDistinct`, `first`, `single`, `last`, `tail`, `skip`, `take`, `intersect`, `exclude`, `union`, `combine`, `children`, `descendants`, `trace`, `now`, `today`, `timeOfDay`, `iif`, `toX()` and `convertsToX()` for Boolean, Integer, Decimal, Date, DateTime, Time, String and Quantity, the string functions and the FHIR functions below. Arithmetic, comparisons, equality/equivalence, membership, union and string concatenation operators from T0010 are implemented. Other standard functions are still incremental work; an unavailable function such as `aggregate()` raises `semantic/unknown-function`, rather than pretending to evaluate it.
+Callis has the operators and functions of the normative [FHIRPath N1](https://hl7.org/fhirpath/N1/) specification, its math functions and the [FHIR additions](https://hl7.org/fhir/R5/fhirpath.html#functions). They are available without a model and with one, in `evaluate()` and `evaluateAsync()`. A function that is not listed here raises `semantic/unknown-function`; what is planned is under [support and limits](#support-and-limits).
 
-Filtering is now available through `where(criteria)`, using the existing synchronous API:
+| Operators | |
+| --- | --- |
+| `+` `-` `*` `/` `div` `mod` | Exact arithmetic. `+` also joins two Strings, and `+` and `-` move a date or time by a duration (`@2026-01-31 + 1 month`). |
+| `&` | Joins Strings, with an empty operand as `''`. |
+| `=` `!=` `~` `!~` | Equality and equivalence. `=` is empty when the answer is not known, as for `@2020 = @2020-01`. |
+| `<` `<=` `>` `>=` | Order of numbers, Strings, dates, times and quantities. |
+| `\|` `in` `contains` | Union without duplicates, and membership. |
+| `and` `or` `xor` `implies` | Boolean logic with three values: true, false and empty. |
+| `is` `as` | Type test and cast. |
+
+| Group | Functions |
+| --- | --- |
+| [Filtering and projection](#filtering-and-projection) | `where()`, `select()`, `repeat()`, `ofType()` |
+| [Existence](#existence) | `empty()`, `exists()`, `count()`, `all()`, `allTrue()`, `anyTrue()`, `allFalse()`, `anyFalse()`, `subsetOf()`, `supersetOf()`, `distinct()`, `isDistinct()` |
+| [Subsetting and combining](#subsetting-and-combining) | `first()`, `last()`, `single()`, `tail()`, `skip()`, `take()`, `intersect()`, `exclude()`, `union()`, `combine()` |
+| [Math](#math) | `abs()`, `ceiling()`, `exp()`, `floor()`, `ln()`, `log()`, `power()`, `round()`, `sqrt()`, `truncate()` |
+| [Strings](#strings) | `indexOf()`, `substring()`, `startsWith()`, `endsWith()`, `contains()`, `upper()`, `lower()`, `replace()`, `matches()`, `replaceMatches()`, `length()`, `toChars()` |
+| [Conversion](#conversion) | `iif()`, `toBoolean()`, `toInteger()`, `toDecimal()`, `toDate()`, `toDateTime()`, `toTime()`, `toString()`, `toQuantity()`, `convertsToBoolean()`, `convertsToInteger()`, `convertsToDecimal()`, `convertsToDate()`, `convertsToDateTime()`, `convertsToTime()`, `convertsToString()`, `convertsToQuantity()` |
+| [Tree, clock and tracing](#tree-clock-and-tracing) | `children()`, `descendants()`, `now()`, `today()`, `timeOfDay()`, `trace()` |
+| Logic and types | `not()`, `is()`, `as()` |
+| [FHIR](#fhir-functions-and-variables) | `extension()`, `hasValue()`, `getValue()`, `resolve()`, `memberOf()`, `subsumes()`, `subsumedBy()`, `conformsTo()`, `htmlChecks()` |
+
+Two errors are common to most of them. More than one item where one is needed raises `eval/singleton-expected`. A value of the wrong type raises `eval/type-mismatch`, or `semantic/type-mismatch` already when the expression is compiled, if its type is known then: `'a'.abs()` does not compile.
+
+### Filtering and projection
+
+`where(criteria)` keeps the items for which the criterion is true. It preserves their order, duplicates and object identity. The criterion is evaluated for each item, with the item as `$this` and its zero-based position as `$index`; nested filters have their own. A criterion follows FHIRPath's singleton rule: a single item that is not a Boolean counts as true, including `0` and `''`, which is not JavaScript truthiness; empty counts as false, and more than one item raises `eval/singleton-expected`.
 
 ```ts
 export const filteredGiven: unknown[] = evaluate(patient, "name.where(given[0] = 'Ada').given");
 ```
 
-`where` preserves input order, duplicates and input object identity. It evaluates criteria for each item with that item as `$this` and its zero-based input position as `$index`; nested filters have independent frames. True includes the item, false/empty excludes it. Criteria follow the existing FHIRPath singleton Boolean rule: a single non-Boolean item counts as true, including `0` or `''`; this is not JavaScript truthiness or string-to-Boolean conversion. Multiple criterion items raise `eval/singleton-expected`. Empty input returns empty without evaluating the criterion. This increment adds no options, model awareness or public async surface; the version-specific 0.1 matrix below remains historical.
-
 `select(projection)` evaluates the projection for each item, with the item as `$this` and its position as `$index`, and lists the results in order. `repeat(projection)` applies the projection to the input, then to every new item it gives, until no new item comes; an item is new unless it equals (`=`) one already found or is the same element. It walks nested data such as `Questionnaire.item` breadth first, and stops a projection that keeps making new values, such as `'x'.repeat($this & 'x')`, with `eval/limit-exceeded` after 5,000 items. `ofType(type)` keeps the items of a type. Without a model, a resource name such as `Patient` keeps the objects whose own `resourceType` is that name, and a qualified name that does not resolve, such as `FHIR.Patient`, raises `eval/unknown-type`.
 
 ```ts
+export const questionnaire: Readonly<{
+  resourceType: string;
+  item: readonly { linkId: string; item?: readonly { linkId: string }[] }[];
+}> = {
+  resourceType: 'Questionnaire',
+  item: [{ linkId: '1', item: [{ linkId: '1.1' }, { linkId: '1.2' }] }, { linkId: '2' }],
+};
 export const firstGivenPerName: unknown[] = evaluate(patient, 'name.select(given.first())');
 export const linkIds: unknown[] = evaluate(questionnaire, 'Questionnaire.repeat(item).linkId');
 export const onlyPatients: unknown[] = compile('ofType(Patient)').evaluate([patient, questionnaire]);
 ```
 
-`exists()` returns whether the input has any items, and `count()` returns its item count (including duplicates). Their empty-input results are `[false]` and `[0]`. `exists(criteria)` uses the same per-item predicate helper as `where` and stops as soon as an item matches; later criteria, including their errors, are not evaluated.
+These give `['Ada']`, `['1', '2', '1.1', '1.2']` and the patient.
+
+### Existence
+
+`exists()` tells whether the input has any items, and `count()` how many, duplicates included; for empty input they give `[false]` and `[0]`. `exists(criteria)` takes the same criteria as `where()` and stops at the first item that matches, so later items are not evaluated.
 
 ```ts
 export const numberOfNames: unknown[] = evaluate(patient, 'name.count()');
@@ -480,6 +595,8 @@ export const knownGiven: unknown[] = evaluate(patient, "name.given.subsetOf('Ada
 export const uniqueGiven: unknown[] = evaluate(patient, "name.given.combine('Ada').distinct()");
 export const givenDistinct: unknown[] = compile('name.given.isDistinct()').evaluate(patient);
 ```
+
+### Subsetting and combining
 
 `first()` returns the first item in input order. `single()` returns the item only when there is at most one; multiple items raise `eval/singleton-expected`, including duplicate items. Both return empty for empty input and preserve the selected input object and its provenance.
 
@@ -504,11 +621,24 @@ export const withGrace: unknown[] = compile("name.given.union('Grace')").evaluat
 export const adaTwice: unknown[] = evaluate(patient, "name.given.take(1).combine('Ada')");
 ```
 
-These functions use the existing synchronous model-less API.
+### Math
 
-`children()` returns the properties of each input object in document order, with arrays flattened, but not `resourceType` or keys that start with `_`; `descendants()` returns everything below the input, depth first in document order. `now()`, `today()` and `timeOfDay()` give the same value every time within one evaluation, in UTC unless `timezoneOffset` says otherwise. `trace(name[, projection])` returns its input unchanged and sends it, or its projection, to the `trace` hook ([async evaluation and hooks](#async-evaluation-and-hooks)).
+The math functions take one number: empty input gives empty, more than one item raises `eval/singleton-expected`, and a value that is not a number `eval/type-mismatch`. `ceiling()`, `floor()` and `truncate()` give an Integer, `round([precision])` a Decimal with at most `precision` decimals (0 by default), and `abs()` the type of its input. `sqrt()`, `exp()`, `ln()`, `log(base)` and `power(exponent)` give a Decimal. `abs()`, `ceiling()`, `floor()`, `round()` and `truncate()` also take a Quantity and keep its unit.
 
-The conversion functions are available too: `iif()`, and `toX()` with `convertsToX()` for Boolean, Integer, Decimal, Date, DateTime, Time, String and Quantity.
+```ts
+export const rounded: unknown[] = evaluate(null, '12.3456.round(2) | 2.power(10) | (-7).abs()');
+export const roundedDose: unknown[] = evaluate(null, "(2.375 'mg').round(1)", { decimalOutput: 'string' });
+```
+
+These give `[12.35, 1024, 7]` and `[{ value: '2.4', unit: 'mg', system: 'http://unitsofmeasure.org', code: 'mg' }]`. A result that cannot be represented is empty, such as `(-1).sqrt()`, `0.ln()` and a whole number outside the Integer range. `log()` of zero or a negative number, and a negative `round()` precision, raise `eval/invalid-argument` ([spec notes](spec-notes.md#math-functions)).
+
+### Strings
+
+The string functions work on one String. An empty input or argument gives an empty result; more than one item raises `eval/singleton-expected` and a value that is not a String `eval/type-mismatch`. Characters are Unicode scalar values, as in FHIRPath 3.0.0, so `'a🔥b'.length()` is `3` and `toChars()` never splits a surrogate pair. `matches()` and `replaceMatches()` use JavaScript regular expressions with the `u` flag in single-line mode: `.` also matches a line break, `^` and `$` match only at the ends of the string, and a pattern that is not valid raises `eval/invalid-argument`. A `replaceMatches()` substitution refers to groups as `${name}` or `${1}`, as in the specification's example, or in JavaScript's forms `$1` and `$<name>`. The patterns run on JavaScript's backtracking engine, so supply a `regex` hook when you do not trust them ([hooks](#async-evaluation-and-hooks)).
+
+### Conversion
+
+`iif(criterion, then[, else])` chooses a result, `toX()` converts one item to a type, and `convertsToX()` tells whether that works:
 
 ```ts
 export const named: unknown[] = evaluate(patient, "iif(name.exists(), 'named', 'unnamed')");
@@ -518,11 +648,25 @@ export const inHours: unknown[] = evaluate(null, "'4 days'.toQuantity('h').toStr
 
 These give `['named']`, `['1.50']` and `["96 'h'"]`. `iif()` evaluates only the branch it selects, with the input as `$this`. A conversion takes one item: empty input gives empty, more than one item raises `eval/singleton-expected`, and a value that does not convert gives empty from `toX()` and false from `convertsToX()`. `toString()` keeps the precision of a Decimal (`1.0` gives `'1.0'`) and writes dates and times without `@`.
 
-String functions work on one String: `indexOf`, `substring`, `startsWith`, `endsWith`, `contains`, `upper`, `lower`, `replace`, `matches`, `replaceMatches`, `length` and `toChars`. An empty input or argument gives an empty result; more than one item raises `eval/singleton-expected` and a value that is not a String `eval/type-mismatch`. Characters are Unicode scalar values, as in FHIRPath 3.0.0, so `'a🔥b'.length()` is `3` and `toChars()` never splits a surrogate pair. `matches()` and `replaceMatches()` use JavaScript regular expressions with the `u` flag in single-line mode: `.` also matches a line break, `^` and `$` match only at the ends of the string, and a pattern that is not valid raises `eval/invalid-argument`. A `replaceMatches()` substitution refers to groups as `${name}` or `${1}`, as in the specification's example, or in JavaScript's forms `$1` and `$<name>`. `matchesFull()`, regular expression flags and the other string functions are deferred.
+### Tree, clock and tracing
 
-The FHIR additions ([T0020](tasks/T0020-fhir-functions.md)) are available as well: `extension(url)`, `hasValue()`, `getValue()` and `resolve()`, and the variables `%resource`, `%rootResource`, `%sct`, `%loinc`, `` %`vs-[name]` `` and `` %`ext-[name]` ``. `resolve()` finds what is in the data: a contained resource for `#id`, and an entry of the Bundle around the reference by its `fullUrl`, with a relative `Type/id` taken against the base of the entry the reference is in; anything else gives nothing.
+`children()` returns the properties of each input object in document order, with arrays flattened, but not `resourceType` or keys that start with `_`; `descendants()` returns everything below the input, depth first in document order. `now()`, `today()` and `timeOfDay()` give the same value every time within one evaluation, in UTC unless `timezoneOffset` says otherwise. `trace(name[, projection])` returns its input unchanged and sends it, or its projection, to the `trace` hook ([async evaluation and hooks](#async-evaluation-and-hooks)).
+
+### FHIR functions and variables
+
+The FHIR additions are `extension(url)`, `hasValue()`, `getValue()`, `resolve()`, the functions that answer through a host hook, and the variables `%resource`, `%rootResource`, `%sct`, `%loinc`, `` %`vs-[name]` `` and `` %`ext-[name]` ``. `resolve()` finds what is in the data: a contained resource for `#id`, and an entry of the Bundle around the reference by its `fullUrl`, with a relative `Type/id` taken against the base of the entry the reference is in. Anything else goes to the `resolve` hook, and is empty without one.
 
 ```ts
+export const organization: Readonly<{ resourceType: string; id: string; name: string }> = {
+  resourceType: 'Organization', id: 'o1', name: 'Acme',
+};
+export const withContained: Readonly<{
+  resourceType: string;
+  contained: readonly object[];
+  managingOrganization: { reference: string };
+}> = {
+  resourceType: 'Patient', contained: [organization], managingOrganization: { reference: '#o1' },
+};
 export const managedBy: unknown[] = evaluate(withContained, 'managingOrganization.resolve().name');
 export const containerReference: unknown[] = evaluate(
   organization,
@@ -533,33 +677,40 @@ export const containerReference: unknown[] = evaluate(
 
 These give `['Acme']` and `['#o1']`. `%resource` and `%rootResource` are the input unless the `resource` and `rootResource` options say otherwise, as in the second example, which evaluates a contained resource on its own. `hasValue()` is true for a single item with a primitive value and false otherwise. Without a model, `extension()` finds the extensions of resources and complex values, but not those of a primitive, which sit in its `_name` object; with the `model` option it finds those too ([FHIR models](#fhir-models)). `memberOf()`, `subsumes()`, `subsumedBy()`, `conformsTo()` and `htmlChecks()` answer through the host's hooks, and give empty without them; `resolve()` asks its hook for a reference that is not in the data ([async evaluation and hooks](#async-evaluation-and-hooks)). The interpretations behind these are in the [spec notes](spec-notes.md#fhir-functions).
 
-The public surface has no custom function registry ([T0045](tasks/T0045-public-custom-functions.md)); the analyzer, the strict option, the model options, async evaluation, the hooks, the output modes, the parser and the compile cache are described above. Unsupported option keys raise `eval/invalid-argument`. The existing `Decimal`, `UnitSystem`, `minimalUnitSystem` and `ModelProvider` exports remain available to provider packages. The remaining options arrive with the [T0038](tasks/T0038-public-api-completion.md#split) tasks, except the custom function registry, which waits for T0045.
+## Support and limits
 
-The examples are executed by the public documentation tests. Handwritten TSDoc and this small guide describe the initial API; a generated API reference is deferred with the expanded API.
+| | Supported | Not yet |
+| --- | --- | --- |
+| FHIRPath | The normative content of [N1](https://hl7.org/fhirpath/N1/) and its math functions. Where [3.0.0](https://hl7.org/fhirpath/STU3/) clarifies a rule, Callis follows 3.0.0 ([ADR-0001](adr/0001-spec-baseline.md)). | The trial-use (STU) parts, as separate [tasks](roadmap.md#overview): `aggregate()` and `$total`, `defineVariable()`, `sort()`, `coalesce()`, the `Long` type, `type()`, `lowBoundary()` and `highBoundary()`, date and time components, and the newer string functions, such as `split()`, `join()`, `trim()`, `encode()` and `matchesFull()` |
+| FHIR | R4 (4.0.1), R5 (5.0.0) and, best effort, the R6 draft `6.0.0-snapshot1` ([versions](#fhir-models)), as JSON | `elementDefinition()`, `slice()`, `checkModifiers()` and the service APIs `%terminologies`, `%server` and `%factory` ([T0032](tasks/T0032-fhir-phase2.md)); FHIR XML; validation |
+| Extension points | [Hooks](#async-evaluation-and-hooks), `UnitSystem` and `ModelProvider` | Custom functions ([T0045](tasks/T0045-public-custom-functions.md)) |
+| Runtimes | Node.js 22, 24 and 26, and a production Vite build in Chromium, tested in CI. ESM only, ES2022, no runtime dependencies | Deno, Bun, edge workers, Firefox and Safari are not verified |
 
-## First 0.1 support matrix
+**Conformance.** The reports for [R4](https://callis.losol.no/conformance/r4) and [R5](https://callis.losol.no/conformance/r5) list every test of the official HL7 suites that passes, fails or is skipped, for the main branch. They count three phases: *Phase 1* is what this guide describes, and every test of it passes or is [listed with a reason](spec-notes.md#phase-1-tests-that-do-not-pass). *STU* is the trial-use content, which fails until its task is done. *Unsupported* is out of scope: functions of the HL7 Java engine, and CDA. There is no official R6 suite, so there is no R6 conformance result. [Spec notes](spec-notes.md) records how Callis reads the ambiguous parts of the specification, and the [release notes](releases/README.md) what each release supported.
 
-This describes the 0.1.0 subset at engine revision [9b78e6e](https://github.com/losol/callis/tree/9b78e6ef0b65bf535af335677afa65dffc0f0f1d), including the playground layout fix. The five packages were published from `b92db53` on 2026-11-06 UTC with this engine unchanged ([RELEASING](../RELEASING.md#release-tracking)); later releases add to it as described above.
+**Untrusted expressions.** Callis generates no code from an expression and reads only own properties of the input. The [limits](#async-evaluation-and-hooks) bound the items that `repeat()` and every collection may have, not the time an evaluation takes, and the patterns of `matches()` and `replaceMatches()` need a `regex` hook to be safe. A synchronous evaluation cannot be interrupted from the same thread, so run expressions from people you do not trust in a worker that you can stop.
 
-| Surface | Implemented / limit |
+**Stability.** Before 1.0, the API can still change. Breaking changes are a last resort, and the [changelog](../packages/core/CHANGELOG.md) says how to migrate ([API changes](../CONTRIBUTING.md#api-changes)). The scope of 1.0 is not decided.
+
+## API reference
+
+Everything that `@callis/core` exports. Each export has documentation in its type declarations, which editors show; this table is an index to them.
+
+| Exports | |
 | --- | --- |
-| Runtimes | CI tests Node 22, 24 and 26; packed ESM/TypeScript plus production Vite/Chromium smoke on Node 24. Deno, Bun, edge workers, Firefox and Safari unverified. |
-| Data | Model-less JSON paths, root resourceType matching, literals, indexing, variables and system type operations; no model-driven choice expansion or primitive extensions. |
-| Operators | `+ - * / div mod`, unary `+ -`, `&`, `= != ~ !~`, `< <= > >=`, `in contains`, `&#124;`, `and or xor implies`, `is as`. Applicability depends on operand types and FHIRPath empty-collection rules. |
-| Functions | `not()`, `is()` and `as()` only. `ofType()`, listed here before, was never registered ([#130](https://github.com/losol/callis/issues/130)). `where`, `select`, `exists`, `resolve` and other standard/FHIR groups are not implemented. |
-| Output | Synchronous plain arrays; exact evaluator Decimal/Quantity strings with `decimalOutput: 'string'`; parsed input numbers retain JavaScript precision limits unless the input comes from `parseJson()`, added after 0.1. |
-| Errors | Public FhirPathError subclasses, codes, optional UTF-16 source spans, semantic diagnostics and formatting; caller handles invalid JSON separately. |
-| Companions | UCUM UnitSystem is usable through `units`; R4, R5 and R6 export immutable ModelProvider data, R6 from the pinned `6.0.0-snapshot1` draft. None provides a public engine `model` option. |
-| Deferred | Async, hooks, custom functions, parser/AST, analysis, typed output, model-aware evaluation and remaining function groups; tracked by implementation tasks and T0038, except custom functions, which wait for the public contract of [T0045](tasks/T0045-public-custom-functions.md). |
+| `evaluate`, `evaluateAsync`, `compile` | [Evaluate an expression](#evaluate-or-compile), or compile it for reuse |
+| `analyze`, `parse`, `createCompileCache` | [Diagnostics](#static-analysis-and-strict-mode), [syntax trees and the compile cache](#syntax-trees-and-the-compile-cache) |
+| `parseJson`, `JsonNumber`, `JsonValue` | [Lossless JSON input](#lossless-json-input) |
+| `CompileOptions`, `EvaluateOptions`, `CacheOptions`, `LenientOptions`, `EvaluationLimits`, `ParseOptions`, `CompileCacheOptions` | [Options](#options-and-results) |
+| `CompiledExpression`, `CompileCache`, `AnalysisResult`, `Diagnostic` | What those functions return |
+| `FhirPathValue`, `FhirPathNode`, `isFhirPathNode`, `PlainQuantity` | [Results](#output-modes) |
+| `Decimal`, `DateValue`, `DateTimeValue`, `TimeValue`, `Quantity`, `MAX_DECIMAL_DIGITS` | The value classes of typed output, also for variables |
+| `DateFields`, `DateTimeFields`, `TimeFields`, `DatePrecision`, `TimePrecision`, `Precision` | What the date and time classes are made of |
+| `FhirPathError`, `FhirPathSyntaxError`, `FhirPathSemanticError`, `FhirPathEvaluationError` | [Errors](#errors) |
+| `ErrorCode`, `SyntaxErrorCode`, `SemanticErrorCode`, `EvaluationErrorCode`, `SourceSpan`, `FhirPathErrorOptions`, `FhirPathSemanticErrorOptions` | Their codes, locations and constructor options |
+| `EvaluationHooks`, `HookContext`, `HookResult`, `ResolveContext`, `TerminologyProvider`, `CodedValue`, `Coding`, `SubsumptionOutcome`, `HtmlChecksContext`, `RegexMatcher`, `TraceEvent`, `CancellationSignal` | [Hooks](#async-evaluation-and-hooks) |
+| `ModelProvider`, `ModelTypeInfo`, `ModelTypeKind`, `ElementInfo`, `SystemTypeName` | The contract of a [model](#fhir-models) |
+| `UnitSystem`, `minimalUnitSystem`, `ParsedUnit`, `UnitConversionOptions`, `UnitProduct` | The contract of a [unit provider](#units) |
+| `ExpressionNode`, `AstNode`, `NodeSpan`, `LiteralNode`, `IdentifierNode`, `VariableNode`, `MemberNode`, `FunctionCallNode`, `IndexerNode`, `UnaryNode`, `BinaryNode`, `BinaryOperator`, `TypeOperationNode`, `TypeSpecifierNode`, `ThisNode`, `IndexNode`, `TotalNode` | The nodes of a [syntax tree](#syntax-trees-and-the-compile-cache) |
 
-The [playground](https://callis.losol.no/playground/) runs editable JSON and expressions locally in the browser, with exact evaluator Decimal string rendering and synthetic presets. It does not automatically transmit input JSON. Its results use the same public API; JSON.parse precision limits still apply.
-
-The generated [R4](https://callis.losol.no/conformance/r4) and [R5](https://callis.losol.no/conformance/r5) reports use the **internal API adapter**, including facilities not exposed by this public facade. Their pass counts are not public model-less API conformance. See the [0.1 inventory](releases/0.1.0.md#conformance) for per-phase counts, exceptions and source pins. Full phase 1 is a later milestone. Later 0.x additions update this matrix; T0038 completes the API later, while 1.0 scope remains an owner decision.
-
-The handwritten API guide and TSDoc are the reference decision for this small release. A generated reference is deferred to T0038. README and guide TypeScript snippets share `examples/public-api.ts`, executed by the documentation tests; the site serves this guide from the same source.
-
-## R6 model metadata
-
-Callis supports FHIR R4, R5 and R6, with R6 as best effort. [T0039](tasks/T0039-fhir-r6-model.md) and [T0040](tasks/T0040-fhir-r6-validation.md) delivered a real R6 provider, `@callis/fhir-r6`, from the pinned HL7 `6.0.0-snapshot1` September 2026 draft source, and it shipped in the [five-package first release](../RELEASING.md#five-package-first-release). This is draft model metadata, not final R6 stability, FHIR validation or an R6 conformance result. It is passed to the public API as the `model` option like `r4` and `r5` ([FHIR models](#fhir-models)). The engine's own tests run model-aware evaluation against the R6 provider alongside R4 and R5, which is engine-tested provider support for the draft snapshot, not an R6 conformance result: there is no official R6 suite, and the existing R4/R5 conformance reports measure their named suites only.
-
-R4, R5 and R6 use the same named-provider API (`r4`, `r5`, `r6`), with `getType(name)` and `getElement(type, name)` for metadata lookup. These are not generated resource classes; the evaluator takes any of them through the same `model` option. Where the R6 draft's FHIRPath page differs from R5, and which later tasks handle those differences, is listed under [FHIR versions](roadmap.md#fhir-versions) in the roadmap.
+`@callis/ucum` exports `ucum`, and `@callis/fhir-r4`, `@callis/fhir-r5` and `@callis/fhir-r6` export `r4`, `r5` and `r6`.
