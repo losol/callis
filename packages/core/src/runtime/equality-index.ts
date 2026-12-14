@@ -33,8 +33,8 @@ import { toSystemValue } from './node-value.ts';
 import { isNumber, isTemporal, toDecimal } from './operands.ts';
 
 /**
- * Compare with every item while there are at most this many items or lookups. Computing the keys
- * costs more than a few comparisons, and most collections are this small.
+ * Compare with every item while there are at most this many. Computing the keys costs more than a
+ * few comparisons, and most collections are this small.
  */
 const SCAN_LIMIT = 8;
 
@@ -88,7 +88,7 @@ export class EqualityIndex {
   readonly #items: Item[];
   /** Undefined until the index is worth making ({@link SCAN_LIMIT}). */
   #families: Map<Family, Map<string, Group>> | undefined;
-  #lookups = 0;
+  #isUsed = false;
   /** The last item that slots were computed for: an item is usually looked up, then added. */
   #last: { readonly item: Item; readonly slots: readonly Slot[] } | undefined;
 
@@ -122,8 +122,10 @@ export class EqualityIndex {
    */
   has(item: Item): boolean {
     if (this.#families === undefined) {
-      this.#lookups++;
-      if (this.#lookups <= SCAN_LIMIT || this.#items.length <= SCAN_LIMIT) {
+      // The key of a complex value costs about as much as one comparison, so the index pays off from
+      // the second lookup. A single one can stop at the first match.
+      if (!this.#isUsed || this.#items.length <= SCAN_LIMIT) {
+        this.#isUsed = true;
         return this.#includes(this.#items, item);
       }
       this.#families = new Map();

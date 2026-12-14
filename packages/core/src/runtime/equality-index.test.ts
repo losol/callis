@@ -25,12 +25,10 @@ function node(value: unknown, type?: string): ModelNode {
   });
 }
 
-/** An index past the size and the number of lookups up to which it compares with every item. */
+/** An index with too many items to compare with every one, except in the first lookup, made here. */
 function indexOf(items: Collection, context: ComparisonContext = ctx): EqualityIndex {
   const index = new EqualityIndex(context, [...range(50, (i) => `other ${i}`), ...items]);
-  for (let lookup = 0; lookup < 50; lookup++) {
-    index.has('missing');
-  }
+  index.has('missing');
   return index;
 }
 
@@ -202,6 +200,23 @@ describe('the work of EqualityIndex', () => {
     }
     // One per item that is found, and a few more: comparing every pair takes 4,000,000.
     expect(comparisons).toBeLessThan(COUNT * 1.5);
+  });
+
+  // As for intersect() and exclude(), where the argument can be much larger than the input.
+  it('compares with every one of the items it starts with only once', () => {
+    let comparisons = 0;
+    const index = new EqualityIndex(
+      ctx,
+      range(COUNT, (item) => item),
+      (candidate, item, context) => {
+        comparisons++;
+        return itemEquals(candidate, item, context);
+      },
+    );
+    for (let i = 0; i < 10; i++) {
+      expect(index.has(COUNT + i)).toBe(false);
+    }
+    expect(comparisons).toBe(COUNT);
   });
 
   it('stays bounded for an object graph that JSON cannot express', () => {
