@@ -40,6 +40,13 @@ describe('EqualityIndex', () => {
     ['1.0', '1.00', true],
     ['1', '1.0', true], // an Integer converts to a Decimal
     ['100', '1.00', false],
+    // More digits than a JavaScript number has, and than it can have
+    ['1234567890123456789012.5', '1234567890123456789012.500', true],
+    ['1234567890123456789012.0', '1234567890123456789012.00', true],
+    ['1234567890123456789012.5', '1234567890123456789012.6', false],
+    [`${'9'.repeat(400)}.0`, `${'9'.repeat(400)}.00`, true],
+    [`0.${'0'.repeat(400)}1`, `0.${'0'.repeat(400)}10`, true],
+    [`0.${'0'.repeat(400)}1`, `0.${'0'.repeat(400)}2`, false],
     ["'a'", "'A'", false],
     ["'1'", '1', false],
     // https://hl7.org/fhirpath/N1/#datetime-equality
@@ -61,6 +68,16 @@ describe('EqualityIndex', () => {
   ])('finds %s by %s: %s', (a, b, expected) => {
     expect(indexOf([literal(a)]).has(literal(b))).toBe(expected);
     expect(indexOf([literal(b)]).has(literal(a))).toBe(expected);
+  });
+
+  // https://hl7.org/fhirpath/N1/#datetime-equality: without an offset, the default one applies
+  it('finds a DateTime without an offset by the same moment with one', () => {
+    const east = { ...ctx, timezoneOffset: 300 };
+    const local = literal('@2020-01-01T05:00:00');
+    const utc = literal('@2020-01-01T00:00:00Z');
+    expect(indexOf([local], east).has(utc)).toBe(true);
+    expect(indexOf([utc], east).has(local)).toBe(true);
+    expect(indexOf([local]).has(utc)).toBe(false);
   });
 
   // docs/spec-notes.md#model-less-date-convenience
@@ -151,10 +168,40 @@ it('finds equal quantities through a unit system that converts in one direction 
     },
   };
   const filler = range(20, (index) => `other ${index}`);
-  const variables = { a: [literal("1 'm'"), literal("100 'cm'"), ...filler] };
+  const [metre, centimetres] = [literal("1 'm'"), literal("100 'cm'")];
+  expect(itemEquals(metre, centimetres, { ...ctx, units })).toBe(true);
+  expect(itemEquals(centimetres, metre, { ...ctx, units })).toBe(undefined);
+  const variables = { a: [metre, ...filler, centimetres], b: [centimetres, ...filler, metre] };
+  // `|` looks the last item up, and distinct() the first; the earlier one is the left operand.
+  expect(evaluate(null, '(%a | {}).count()', { variables, units })).toEqual([21]);
   expect(evaluate(null, '%a.distinct().count()', { variables, units })).toEqual([21]);
   expect(evaluate(null, '%a.isDistinct()', { variables, units })).toEqual([false]);
+  expect(evaluate(null, '(%b | {}).count()', { variables, units })).toEqual([22]);
+  expect(evaluate(null, '%b.distinct().count()', { variables, units })).toEqual([22]);
+});
+
+it('finds equal quantities through a unit system that rounds and compares in one direction', () => {
+  // A yard is three feet. Feet convert to yards with two decimals, so 0.33 yards equal 1 foot.
+  const units: UnitSystem = {
+    ...minimalUnitSystem,
+    compare: (a, from, b, to) => {
+      if (from === to) return a.compare(b);
+      return from === 'ft' && to === 'yd' ? a.compare(b.multiply(decimal('3')) ?? a) : undefined;
+    },
+    convert: (value, from, to) => {
+      if (from === to) return value;
+      return from === 'ft' ? value.divide(decimal('3'))?.round(2) : value.multiply(decimal('3'));
+    },
+  };
+  const filler = range(20, (index) => `other ${index}`);
+  const [yards, foot] = [literal("0.33 'yd'"), literal("1 'ft'")];
+  expect(itemEquals(yards, foot, { ...ctx, units })).toBe(true);
+  expect(itemEquals(foot, yards, { ...ctx, units })).toBe(false);
+  const variables = { a: [yards, ...filler, foot], b: [foot, ...filler, yards] };
   expect(evaluate(null, '(%a | {}).count()', { variables, units })).toEqual([21]);
+  expect(evaluate(null, '%a.distinct().count()', { variables, units })).toEqual([21]);
+  expect(evaluate(null, '(%b | {}).count()', { variables, units })).toEqual([22]);
+  expect(evaluate(null, '%b.distinct().count()', { variables, units })).toEqual([22]);
 });
 
 // https://github.com/losol/callis/issues/190: the point of the index. Counted, not timed.

@@ -182,15 +182,7 @@ export const distinctFunction: FunctionDefinition = defineValueFunction(
 export const isDistinctFunction: FunctionDefinition = defineValueFunction(
   'isDistinct',
   0,
-  (input, _args, call) => {
-    const earlier = new EqualityIndex(call.ctx);
-    const isNew = (item: Item): boolean => {
-      const repeats = earlier.has(item);
-      earlier.add(item);
-      return !repeats;
-    };
-    return fromBoolean(input.every(isNew));
-  },
+  (input, _args, call) => fromBoolean(withoutLaterRepeats(input, call.ctx) === input),
   BOOLEAN,
 );
 
@@ -286,10 +278,11 @@ function isSubset(items: Collection, other: Collection, ctx: ComparisonContext):
 }
 
 /**
- * The items that no later item equals: `=` is true for the pair. An undetermined comparison counts
- * as not equal, as 3.0.0 says for `distinct()` and as it does for `|`: dates of different
- * precision, quantities whose units cannot be related, an element that holds only extensions, or
- * complex values whose children cannot be compared.
+ * The items that no later item equals, or `input` itself when that is all of them. Equal means that
+ * `=` is true for the pair. An undetermined comparison counts as not equal, as 3.0.0 says for
+ * `distinct()` and as it does for `|`: dates of different precision, quantities whose units cannot
+ * be related, an element that holds only extensions, or complex values whose children cannot be
+ * compared.
  *
  * Goes from the last item to the first. An item is compared with every later item, also with those
  * that repeat themselves, because equality is not transitive.
@@ -300,12 +293,7 @@ function withoutLaterRepeats(input: Collection, ctx: ComparisonContext): Collect
     itemEquals(item, candidate, ctx),
   );
   const result: Item[] = [];
-  for (let index = input.length - 1; index >= 0; index--) {
-    const item = input[index];
-    // Always defined: collections never hold undefined. The check satisfies noUncheckedIndexedAccess.
-    if (item === undefined) {
-      continue;
-    }
+  for (const item of [...input].reverse()) {
     if (!later.has(item)) {
       result.push(item);
     }

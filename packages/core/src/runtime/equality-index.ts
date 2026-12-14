@@ -42,10 +42,10 @@ const SCAN_LIMIT = 8;
 const MAX_DEPTH = 2;
 
 /**
- * How many children the key of one item covers. A larger item is keyed by its own children only,
+ * The key covers the contents of complex children only where there are at most this many children,
  * so the work stays bounded for a JavaScript object graph with shared or cyclic objects too.
  */
-const MAX_CHILDREN = 1000;
+const MAX_CHILDREN = 32;
 
 /** How many characters of a string inside a complex value its key covers. */
 const MAX_TEXT = 128;
@@ -62,7 +62,7 @@ interface Slot {
   readonly group: string;
   readonly key: Key;
   /** The value of a quantity or number that units can convert. */
-  readonly amount?: number | Decimal;
+  readonly amount?: number | Decimal | undefined;
 }
 
 interface Group {
@@ -205,19 +205,15 @@ function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
  */
 function relate(a: string, b: string, units: UnitSystem): UnitRelation {
   const one = Decimal.ONE;
-  const directions = [
-    [a, b],
-    [b, a],
-  ] as const;
-  const isUnrelated = directions.every(
-    ([x, y]) => quantityEquals(new Quantity(one, x), new Quantity(one, y), units) === undefined,
-  );
-  if (isUnrelated) {
+  const x = new Quantity(one, a);
+  const y = new Quantity(one, b);
+  if (quantityEquals(x, y, units) === undefined && quantityEquals(y, x, units) === undefined) {
     return 'none';
   }
-  return directions.every(([x, y]) => units.compare?.(one, x, one, y) !== undefined)
-    ? 'exact'
-    : 'rounded';
+  return units.compare?.(one, a, one, b) === undefined ||
+    units.compare(one, b, one, a) === undefined
+    ? 'rounded'
+    : 'exact';
 }
 
 /**
@@ -229,25 +225,12 @@ function slotsOf(item: Item, ctx: ComparisonContext): readonly Slot[] {
   const quantity = fhirQuantityJson(item);
   if (quantity !== undefined) {
     // Two FHIR Quantities of which one has no UCUM code compare by their values, unconverted.
-    const value = decimalOf(quantity);
-    const key = value === undefined ? '' : numberKey(value);
+    const key = numberKey(decimalOf(quantity) ?? 0);
     slots.push({ family: 'fhir-quantity', group: '', key });
   }
   const value = toSystemValue(item);
-  if (typeof value === 'object') {
-    if (value instanceof Quantity) {
-      slots.push(quantitySlot(value.value, value.unit));
-    } else if (isTemporal(value)) {
-      slots.push(temporalSlot(temporalStart(value, ctx.timezoneOffset)));
-    } else if (isNumber(value)) {
-      slots.push(quantitySlot(value));
-    } else {
-      slots.push(complexSlot(value, ctx));
-    }
-  } else if (typeof value === 'number' || typeof value === 'bigint') {
-    slots.push(quantitySlot(value));
-  } else if (value !== undefined) {
-    slots.push({ family: 'text', group: '', key: value });
+  if (value !== undefined) {
+    slots.push(slotOf(value, ctx));
     if (
       typeof value === 'string' &&
       ctx.model === undefined &&
@@ -257,15 +240,27 @@ function slotsOf(item: Item, ctx: ComparisonContext): readonly Slot[] {
       // The model-less date convenience (operandValue()): this text also equals a date or a time.
       const temporal = parseDateTime(value) ?? parseTime(value);
       if (temporal !== undefined) {
-        slots.push(temporalSlot(temporalStart(temporal, ctx.timezoneOffset)));
+        slots.push(slotOf(temporal, ctx));
       }
     }
   }
   return slots;
 }
 
-function temporalSlot(start: number): Slot {
-  return { family: 'temporal', group: '', key: start };
+/** The slot of a System value. */
+function slotOf(value: Item, ctx: ComparisonContext): Slot {
+  if (value instanceof Quantity) {
+    return quantitySlot(value.value, value.unit);
+  }
+  if (isTemporal(value)) {
+    return { family: 'temporal', group: '', key: temporalStart(value, ctx.timezoneOffset) };
+  }
+  if (isNumber(value) || typeof value === 'bigint') {
+    return quantitySlot(value);
+  }
+  return typeof value === 'object'
+    ? complexSlot(value, ctx)
+    : { family: 'text', group: '', key: value };
 }
 
 /**
@@ -274,22 +269,17 @@ function temporalSlot(start: number): Slot {
  * own unit unchanged.
  */
 function quantitySlot(value: number | bigint | Decimal, unit = '1'): Slot {
-  const slot: Slot = { family: 'quantity', group: unit, key: numberKey(value) };
   // TODO(T0028): a Long does not convert to a Quantity yet.
-  return typeof value === 'bigint' ? slot : { ...slot, amount: value };
+  const amount = typeof value === 'bigint' ? undefined : value;
+  return { family: 'quantity', group: unit, key: numberKey(value), amount };
 }
 
-/** The same text for the same number: `1`, `1.0` and `1.00` all give `1`. */
-function numberKey(value: number | bigint | Decimal): string {
-  const text = String(value);
-  if (!text.includes('.')) {
-    return text;
-  }
-  let end = text.length;
-  while (text[end - 1] === '0') {
-    end--;
-  }
-  return text.slice(0, text[end - 1] === '.' ? end - 1 : end);
+/**
+ * The same key for the same number: `1`, `1.0` and `1.00` all give 1. Numbers that differ only
+ * after some 16 digits share a key.
+ */
+function numberKey(value: number | bigint | Decimal): number {
+  return Number(value);
 }
 
 /**
@@ -298,13 +288,8 @@ function numberKey(value: number | bigint | Decimal): string {
  */
 function complexSlot(value: object, ctx: ComparisonContext): Slot {
   const node = value instanceof ModelNode ? value : new ModelNode({ value, name: '' });
-  const key =
-    hashChildren(node, ctx, MAX_DEPTH, { children: MAX_CHILDREN }) ??
-    hashChildren(node, ctx, 0, { children: Number.POSITIVE_INFINITY }) ??
-    0;
-  return ctx.model !== undefined && node.type !== undefined
-    ? { family: 'complex', group: 'typed', key: mix(key, hashText(node.type.name)) }
-    : { family: 'complex', group: 'json', key };
+  const group = ctx.model !== undefined && node.type !== undefined ? 'typed' : 'json';
+  return { family: 'complex', group, key: hashChildren(node, ctx, MAX_DEPTH) };
 }
 
 /**
@@ -313,46 +298,25 @@ function complexSlot(value: object, ctx: ComparisonContext): Slot {
  * hashes of the children are added up.
  *
  * @param depth - How many levels of complex children to include the contents of.
- * @param budget - How many more children to include; the count of them, like the hash, is the same
- *   for equal values.
- * @returns undefined when there are more children than the budget allows.
  */
-function hashChildren(
-  node: ModelNode,
-  ctx: ComparisonContext,
-  depth: number,
-  budget: { children: number },
-): number | undefined {
+function hashChildren(node: ModelNode, ctx: ComparisonContext, depth: number): number {
   let sum = 0;
   // Without the limits of the evaluation: an item that is only looked at must not exceed them.
   const children = navigateChildren([node], { model: ctx.model });
-  budget.children -= children.length;
-  if (budget.children < 0) {
-    return undefined;
-  }
+  const isCovered = depth > 0 && children.length <= MAX_CHILDREN;
   for (const child of children) {
     if (!(child instanceof ModelNode)) {
       continue;
     }
     const value = toSystemValue(child);
-    let hash: number | undefined = 0;
+    let hash = 0;
     if (value instanceof ModelNode) {
-      if (depth > 0 && child.systemType !== 'Quantity') {
-        hash = hashChildren(value, ctx, depth - 1, budget);
+      if (isCovered && child.systemType !== 'Quantity') {
+        hash = hashChildren(value, ctx, depth - 1);
       }
-      if (hash === undefined) {
-        return undefined;
-      }
-    } else if (value !== undefined && !canBeQuantity(node, child, value, ctx)) {
-      hash = hashText(
-        String(
-          isTemporal(value)
-            ? temporalStart(value, ctx.timezoneOffset)
-            : isNumber(value) || typeof value === 'bigint'
-              ? numberKey(value)
-              : value,
-        ),
-      );
+    } else if (value !== undefined) {
+      const { family, key } = slotOf(value, ctx);
+      hash = family === 'quantity' && convertsUnits(node, child, ctx) ? 0 : hashText(String(key));
     }
     sum = (sum + mix(hashText(child.name), hash)) | 0;
   }
@@ -360,31 +324,20 @@ function hashChildren(
 }
 
 /**
- * Whether a child can be equal to a Quantity with another number, through unit conversion: a
- * Quantity, or a number where the other value can have a Quantity (`valueInteger` and
- * `valueQuantity` are both the element `value`).
+ * Whether a child, a Quantity or a number, can be equal to a Quantity with another number, through
+ * unit conversion. A number can where the other value can have a Quantity: `valueInteger` and
+ * `valueQuantity` are both the element `value`. Only a child of the type Quantity holds one.
  */
-function canBeQuantity(
-  parent: ModelNode,
-  child: ModelNode,
-  value: Item,
-  ctx: ComparisonContext,
-): boolean {
-  if (value instanceof Quantity) {
-    return true;
-  }
+function convertsUnits(parent: ModelNode, child: ModelNode, ctx: ComparisonContext): boolean {
   return (
-    (isNumber(value) || typeof value === 'bigint') &&
-    (child.systemType === 'Quantity' ||
-      (parent.type !== undefined &&
-        ctx.model?.getElement(parent.type, child.name)?.isChoice === true))
+    child.systemType === 'Quantity' ||
+    (parent.type !== undefined && ctx.model?.getElement(parent.type, child.name)?.isChoice === true)
   );
 }
 
 function hashText(text: string): number {
   let hash = text.length;
-  const end = Math.min(text.length, MAX_TEXT);
-  for (let index = 0; index < end; index++) {
+  for (let index = 0; index < text.length && index < MAX_TEXT; index++) {
     hash = mix(hash, text.charCodeAt(index));
   }
   return hash;
