@@ -101,18 +101,35 @@ function codingEquivalence(
   );
 }
 
-/** Whether some coding of one is equivalent to some coding of the other. */
-function* codingsIntersect(
+/**
+ * Whether some coding of one is equivalent to some coding of the other. Those that need steps,
+ * because an element repeats that FHIR does not let repeat, are compared last.
+ */
+function codingsIntersect(
   left: Collection,
   right: Collection,
   ctx: EquivalenceContext,
-): EquivalenceSteps {
+): boolean | EquivalenceSteps {
+  const nested: EquivalenceSteps[] = [];
   for (const a of left) {
     for (const b of right) {
       const step = itemEquivalence(a, b, ctx);
-      if (typeof step === 'boolean' ? step : yield step) {
+      if (step === true) {
         return true;
       }
+      if (step !== false) {
+        nested.push(step);
+      }
+    }
+  }
+  return nested.length > 0 && someEquivalence(nested);
+}
+
+/** Whether one of the comparisons finds equivalent values. */
+function* someEquivalence(comparisons: readonly EquivalenceSteps[]): EquivalenceSteps {
+  for (const comparison of comparisons) {
+    if (yield comparison) {
+      return true;
     }
   }
   return false;
