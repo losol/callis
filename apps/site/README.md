@@ -75,6 +75,10 @@ the `/playground/` directory route, rather than an SPA root fallback.
 Every run starts that server on a free port of its own, so runs in several
 worktrees do not test each other's build. Set `CALLIS_SITE_TEST_PORT` to choose
 the port; if something already listens on it, the run fails.
+Each run writes its results to a new directory under the system temp directory.
+A passed run removes it; a failed run keeps it, and the report prints the paths
+of its files. To rerun only the failed tests with `--last-failed`, pass the same
+`--output <dir>` to both runs.
 
 The site's dev, build, typecheck and unit-test commands first build core so
 fresh checkouts use its real public package entry point. The editor and evaluator

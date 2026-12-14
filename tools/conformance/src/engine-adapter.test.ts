@@ -1,25 +1,28 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import {
+  compile,
+  Decimal,
+  JsonNumber,
+  minimalUnitSystem,
+  Quantity,
+  type UnitSystem,
+} from '@callis/core';
 import { describe, expect, it, vi } from 'vitest';
-import { compile } from '../../../packages/core/src/api/compile.ts';
-import { JsonNumber } from '../../../packages/core/src/model/lossless-json.ts';
 import { ModelNode } from '../../../packages/core/src/model/model-node.ts';
 import type { Item } from '../../../packages/core/src/runtime/collection.ts';
 import { equals } from '../../../packages/core/src/runtime/equality.ts';
 import { parseTemporalLiteral } from '../../../packages/core/src/values/datetime/parse.ts';
-import { Decimal } from '../../../packages/core/src/values/decimal/decimal.ts';
-import { Quantity } from '../../../packages/core/src/values/quantity/quantity.ts';
-import {
-  minimalUnitSystem,
-  type UnitSystem,
-} from '../../../packages/core/src/values/quantity/unit-system.ts';
 import { r4 } from '../../../packages/fhir-r4/src/index.ts';
 import { r5 } from '../../../packages/fhir-r5/src/index.ts';
 import { ucum } from '../../../packages/ucum/src/index.ts';
 import type { EvaluationOptions } from './adapter.ts';
 import { engineAdapter } from './engine-adapter.ts';
+import { loadSuite } from './fixtures.ts';
+import { allTests, SUITE_IDS } from './suite.ts';
 
-// Records the options of every compile(), to check what the adapter passes.
-vi.mock('../../../packages/core/src/api/compile.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../packages/core/src/api/compile.ts')>();
+// Records the options of every public compile(), to check what the adapter passes.
+vi.mock('@callis/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@callis/core')>();
   return { ...actual, compile: vi.fn(actual.compile) };
 });
 
@@ -52,8 +55,10 @@ async function classify(expression: string, extra: Partial<EvaluationOptions> = 
 
 // tools/conformance/README.md#plugging-in-an-evaluator
 describe('engineAdapter.evaluate', () => {
-  it('evaluates with the internal API and the FHIR model, and gives typed items', async () => {
+  it('evaluates with the public API and the FHIR model, and gives typed items', async () => {
+    vi.mocked(compile).mockClear();
     const result = await evaluate('name.given');
+    expect(compile).toHaveBeenCalledOnce();
     expect(result.map((item) => engineAdapter.describeValue(item))).toEqual([
       { type: 'FHIR.string', value: 'a' },
       { type: 'FHIR.string', value: 'b' },
@@ -147,6 +152,70 @@ describe('engineAdapter.evaluate', () => {
   it('fails as a runner problem when the context does not select one node', async () => {
     expect(await classify('given', { context: 'name' })).toMatchObject({ kind: 'other' });
     expect(await classify('given', { context: 'missing' })).toMatchObject({ kind: 'other' });
+  });
+});
+
+// docs/tasks/T0038e-public-conformance-adapter.md: the reports measure the published surface, so
+// what the runner takes from core's internals stays what its README lists.
+describe('the internals of core that the runner uses', () => {
+  /** They convert the XML inputs with the model, and evaluate nothing. */
+  const converter = new Set(['fhir-xml.ts', 'fixture-conversion.ts']);
+
+  it('are only compileUnchecked()', () => {
+    const directory = new URL('.', import.meta.url);
+    const imports = readdirSync(directory)
+      .filter((file) => /(?<!\.test)\.ts$/.test(file) && !converter.has(file))
+      .flatMap((file) =>
+        [
+          ...readFileSync(new URL(file, directory), 'utf8').matchAll(
+            /import ([^;]+) from '[./]+\/packages\/core\/src\/([^']+)';/g,
+          ),
+        ].map(([, names, path]) => `${file}: ${names} from ${path}`),
+      );
+    expect(imports).toEqual([
+      'engine-adapter.ts: { compileUnchecked } from api/compile.ts',
+      'suite-evaluation.ts: { compileUnchecked } from api/compile.ts',
+    ]);
+  });
+
+  it('evaluate one suite test, the only one that skips static analysis', () => {
+    const skipping = SUITE_IDS.flatMap((id) =>
+      allTests(loadSuite(id))
+        .filter((test) => test.skipStaticCheck)
+        .map((test) => `${id}/${test.id}`),
+    );
+    expect(skipping).toEqual(['r5/defineVariable19']);
+  });
+});
+
+// https://github.com/losol/callis/issues/217: skipStaticCheck="true" in the suite.
+describe('engineAdapter with skipStaticCheck', () => {
+  const skipStaticCheck = true;
+
+  it('evaluates an expression that static analysis rejects', async () => {
+    expect(await classify('Patient.nam')).toMatchObject({ code: 'semantic/unknown-element' });
+    expect(await evaluate('Patient.nam', { skipStaticCheck })).toEqual([]);
+  });
+
+  it('evaluates a context that static analysis rejects', async () => {
+    const context = 'Patient.name[1] | Patient.nam';
+    expect(await classify('given', { context })).toMatchObject({
+      code: 'semantic/unknown-element',
+    });
+    const result = await evaluate('given', { context, skipStaticCheck });
+    expect(result.map((item) => engineAdapter.describeValue(item))).toEqual([
+      { type: 'FHIR.string', value: 'c' },
+    ]);
+  });
+
+  it('still finds an unknown function, and one that a later task adds', async () => {
+    expect(await classify('noSuchFunction()', { skipStaticCheck })).toMatchObject({
+      kind: 'semantic',
+      code: 'semantic/unknown-function',
+    });
+    expect(await classify('name.sort()', { skipStaticCheck })).toMatchObject({
+      kind: 'not-implemented',
+    });
   });
 });
 
@@ -250,6 +319,30 @@ describe('engineAdapter.classifyError', () => {
 
   it.each(['constructor()', 'hasOwnProperty()', 'valueOf()'])(
     'keeps %s, which no task adds, a semantic error',
+    async (expression) => {
+      expect(await classify(expression)).toMatchObject({
+        kind: 'semantic',
+        code: 'semantic/unknown-function',
+      });
+    },
+  );
+
+  // https://github.com/losol/callis/issues/134: the terminology service comes with T0032.
+  it.each([
+    "%terminologies.expand('http://hl7.org/fhir/ValueSet/administrative-gender')",
+    "(%`terminologies`).validateVS('x', name.given).parameter",
+    "name.where(%terminologies.subsumes('x', 'a', 'b').exists())",
+  ])('reports the terminology service call in %s as not implemented', async (expression) => {
+    expect(await classify(expression)).toMatchObject({ kind: 'not-implemented' });
+  });
+
+  it.each([
+    'validateVS()',
+    "name.expand('x')",
+    "%resource.translate('x')",
+    '%terminologies.read()',
+  ])(
+    'keeps %s, which is no call of the terminology service, a semantic error',
     async (expression) => {
       expect(await classify(expression)).toMatchObject({
         kind: 'semantic',
