@@ -6,8 +6,7 @@
  */
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import { type Collection, EMPTY, fromOptional, type Item } from '../runtime/collection.ts';
-import type { ComparisonContext } from '../runtime/comparison.ts';
-import { itemEquals } from '../runtime/equality.ts';
+import { EqualityIndex } from '../runtime/equality-index.ts';
 import { asInteger } from '../runtime/item-conversion.ts';
 import { singleton } from '../runtime/singleton.ts';
 import {
@@ -136,8 +135,11 @@ export const intersectFunction: FunctionDefinition = defineValueFunction(
       return EMPTY;
     }
     const result: Item[] = [];
+    const found = new EqualityIndex(call.ctx);
+    const others = new EqualityIndex(call.ctx, other);
     for (const item of input) {
-      if (!includesEqual(result, item, call.ctx) && includesEqual(other, item, call.ctx)) {
+      if (!found.has(item) && others.has(item)) {
+        found.add(item);
         result.push(item);
       }
     }
@@ -160,7 +162,8 @@ export const excludeFunction: FunctionDefinition = defineValueFunction(
     if (other.length === 0) {
       return input;
     }
-    const result = input.filter((item) => !includesEqual(other, item, call.ctx));
+    const others = new EqualityIndex(call.ctx, other);
+    const result = input.filter((item) => !others.has(item));
     return result.length === input.length ? input : result;
   },
   { returns: { fromInput: true } },
@@ -185,18 +188,4 @@ export const SUBSETTING_FUNCTIONS: readonly FunctionDefinition[] = Object.freeze
  */
 function countOf(args: readonly Collection[]): number | undefined {
   return singleton(args[0] ?? EMPTY, 'Integer', asInteger);
-}
-
-/**
- * Whether `items` has an item equal (`=`) to `item`. An undetermined comparison, such as dates of
- * different precision, is not equal, as for the `|` operator. `subsetOf()` and `supersetOf()`
- * use the same rule.
- */
-export function includesEqual(items: Collection, item: Item, ctx: ComparisonContext): boolean {
-  for (const candidate of items) {
-    if (itemEquals(candidate, item, ctx) === true) {
-      return true;
-    }
-  }
-  return false;
 }

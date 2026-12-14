@@ -4,6 +4,7 @@ import { type Collection, EMPTY, fromBoolean, type Item } from './collection.ts'
 import type { ComparisonContext } from './comparison.ts';
 import { compare } from './comparison.ts';
 import { equals, equivalent, itemEquals } from './equality.ts';
+import { EqualityIndex } from './equality-index.ts';
 import { checkCollectionSize, type LimitsContext } from './limits.ts';
 import { singleton } from './singleton.ts';
 
@@ -103,10 +104,12 @@ function union(
   ctx: ComparisonContext & LimitsContext,
 ): Collection {
   const result: Item[] = [];
+  const found = new EqualityIndex(ctx);
   for (const input of [left, right]) {
     for (const item of input) {
       // Unknown equality does not establish a duplicate. Preserve the original input nodes.
-      if (!result.some((candidate) => itemEquals(candidate, item, ctx) === true)) {
+      if (!found.has(item)) {
+        found.add(item);
         result.push(item);
         checkCollectionSize(result.length, ctx.limits);
       }
