@@ -9,7 +9,7 @@ import { singleton } from './singleton.ts';
 
 /**
  * An operator's evaluated operands and the context needed by the value kernels. `EvalContext` has
- * it, with the limits that bound the result of `|`.
+ * it, with the limits that bound the results of `|`, `&` and `+`.
  */
 export type BinaryOperation = (
   left: Collection,
@@ -53,13 +53,13 @@ export const BINARY_OPERATIONS: Readonly<
   '>': (a, b, ctx) => order(a, b, ctx, (value) => value > 0),
   '<=': (a, b, ctx) => order(a, b, ctx, (value) => value <= 0),
   '>=': (a, b, ctx) => order(a, b, ctx, (value) => value >= 0),
-  '+': (a, b, ctx) => arithmetic('+', a, b, ctx.units),
-  '-': (a, b, ctx) => arithmetic('-', a, b, ctx.units),
-  '*': (a, b, ctx) => arithmetic('*', a, b, ctx.units),
-  '/': (a, b, ctx) => arithmetic('/', a, b, ctx.units),
-  div: (a, b, ctx) => arithmetic('div', a, b, ctx.units),
-  mod: (a, b, ctx) => arithmetic('mod', a, b, ctx.units),
-  '&': (a, b, ctx) => arithmetic('&', a, b, ctx.units),
+  '+': (a, b, ctx) => arithmetic('+', a, b, ctx.units, ctx.limits),
+  '-': (a, b, ctx) => arithmetic('-', a, b, ctx.units, ctx.limits),
+  '*': (a, b, ctx) => arithmetic('*', a, b, ctx.units, ctx.limits),
+  '/': (a, b, ctx) => arithmetic('/', a, b, ctx.units, ctx.limits),
+  div: (a, b, ctx) => arithmetic('div', a, b, ctx.units, ctx.limits),
+  mod: (a, b, ctx) => arithmetic('mod', a, b, ctx.units, ctx.limits),
+  '&': (a, b, ctx) => arithmetic('&', a, b, ctx.units, ctx.limits),
   '|': union,
   in: membership,
   contains: (a, b, ctx) => membership(b, a, ctx),
