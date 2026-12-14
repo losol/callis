@@ -192,6 +192,18 @@ export interface EvaluationLimits {
    * them is.
    */
   readonly maxCollectionSize?: number;
+  /**
+   * The most UTF-16 code units (JavaScript's `length`) any String that the evaluation builds may
+   * have; 10,000,000 by default. A String is one item however long it is, and a short expression
+   * can double or triple one at each step ([#238](https://github.com/losol/callis/issues/238)). It
+   * is checked where a String can become longer than what it is built from, before it is built:
+   * `&`, `+`, `replace()`, `replaceMatches()`, `upper()`, `lower()` and `toString()`. The Strings of
+   * the input, the variables, the expression and the hooks' answers are not counted, but what the
+   * evaluation builds from them is. It bounds each String, not all of them together. A limit
+   * beyond the longest string of the JavaScript engine, about 536 million code units in V8, does
+   * not protect from the engine's own `RangeError`.
+   */
+  readonly maxStringLength?: number;
 }
 
 /** The default {@link EvaluationLimits}. */
@@ -204,6 +216,11 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   // ten million would take about 2.4 GB, more than a browser tab can count on
   // (docs/tasks/T0038b-public-async-hooks-limits.md#the-maxcollectionsize-default).
   maxCollectionSize: 1_000_000,
+  // A FHIR string has at most 1,048,576 characters, and the HL7 R4 and R5 suites all pass with a
+  // limit of 30. A runaway stops there within a second or two and 0.5 GB; 100 million would take up
+  // to half a minute and 1.8 GB
+  // (docs/tasks/T0038b-public-async-hooks-limits.md#the-maxstringlength-default).
+  maxStringLength: 10_000_000,
 });
 
 /** A compiled expression. It holds no evaluation state, so it can be evaluated concurrently. */
@@ -549,6 +566,7 @@ function resolveLimits(limits: EvaluationLimits | undefined): Limits {
   return {
     maxRepeatItems: checkLimit(limits.maxRepeatItems, 'maxRepeatItems'),
     maxCollectionSize: checkLimit(limits.maxCollectionSize, 'maxCollectionSize'),
+    maxStringLength: checkLimit(limits.maxStringLength, 'maxStringLength'),
   };
 }
 

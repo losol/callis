@@ -11,6 +11,7 @@ import {
 import { Quantity } from '../values/quantity/quantity.ts';
 import type { UnitSystem } from '../values/quantity/unit-system.ts';
 import { type Collection, fromOptional, type Item } from './collection.ts';
+import { concatStrings, type Limits } from './limits.ts';
 import { toSystemValue } from './node-value.ts';
 import { asQuantity, isNumber, isTemporal, toDecimal } from './operands.ts';
 import { singleton } from './singleton.ts';
@@ -20,7 +21,8 @@ export type ArithmeticOperator = '+' | '-' | '*' | '/' | 'div' | 'mod' | '&';
 
 /**
  * Applies a math operator after singleton evaluation. Overflow and division by zero give empty;
- * cardinality and incompatible types raise the two singleton error codes.
+ * cardinality and incompatible types raise the two singleton error codes. A concatenation longer
+ * than `limits.maxStringLength` raises `eval/limit-exceeded` before it is built.
  * @see https://hl7.org/fhirpath/N1/#math
  * @see https://hl7.org/fhirpath/N1/#datetime-arithmetic
  */
@@ -29,15 +31,18 @@ export function arithmetic(
   left: Collection,
   right: Collection,
   units: UnitSystem,
+  limits?: Limits,
 ): Collection {
   const a = systemSingleton(left);
   const b = systemSingleton(right);
   if (op === '&') {
-    return [stringOperand(a) + stringOperand(b)];
+    return [concatStrings(stringOperand(a), stringOperand(b), limits)];
   }
   if (a === undefined || b === undefined) return [];
   if (isNumber(a) && isNumber(b)) return fromOptional(numeric(op, a, b));
-  if (op === '+' && typeof a === 'string' && typeof b === 'string') return [a + b];
+  if (op === '+' && typeof a === 'string' && typeof b === 'string') {
+    return [concatStrings(a, b, limits)];
+  }
   if ((op === '+' || op === '-') && isTemporal(a) && b instanceof Quantity) {
     // 3.0.0 asks for a warning when part of the quantity is ignored, which isFractionIgnored()
     // detects; no channel carries it to the host yet

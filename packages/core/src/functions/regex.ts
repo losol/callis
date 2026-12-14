@@ -7,6 +7,7 @@
  */
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import type { BoundHooks, RegexMatcher } from '../runtime/hooks.ts';
+import { concatStrings, type Limits } from '../runtime/limits.ts';
 
 /**
  * The flags every FHIRPath regular expression has: `u` for Unicode mode, so a pattern works on
@@ -88,12 +89,14 @@ function reasonOf(error: SyntaxError, pattern: string, flags: string): string {
  * @param input - The text that was matched.
  * @throws {@link FhirPathEvaluationError} `eval/invalid-argument` for a `${…}` reference to a
  *   group that the regular expression does not have. It is raised when a match is replaced, so a
- *   text without matches never raises it.
+ *   text without matches never raises it. `eval/limit-exceeded` before the text is longer than
+ *   `limits.maxStringLength`: each `` $` ``, `$'` and `$&` can add as much as the whole input.
  */
 export function expandSubstitution(
   substitution: string,
   match: RegExpMatchArray,
   input: string,
+  limits?: Limits,
 ): string {
   let result = '';
   let position = 0;
@@ -102,12 +105,12 @@ export function expandSubstitution(
     dollar !== -1;
     dollar = substitution.indexOf('$', position)
   ) {
-    result += substitution.slice(position, dollar);
+    result = concatStrings(result, substitution.slice(position, dollar), limits);
     const reference = referenceAt(substitution, dollar, match, input);
-    result += reference.text;
+    result = concatStrings(result, reference.text, limits);
     position = reference.end;
   }
-  return result + substitution.slice(position);
+  return concatStrings(result, substitution.slice(position), limits);
 }
 
 interface Reference {

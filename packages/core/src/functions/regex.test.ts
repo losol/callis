@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${name}` is the substitution syntax under test, not a template.
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_LIMITS } from '../api/compile.ts';
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import { bindHooks, type RegexMatcher } from '../runtime/hooks.ts';
 import { BASE_FLAGS, compileRegex, expandSubstitution } from './regex.ts';
@@ -148,6 +149,30 @@ function expand(pattern: string, input: string, substitution: string): string {
   }
   return expandSubstitution(substitution, match, input);
 }
+
+describe('expandSubstitution within limits.maxStringLength', () => {
+  it.each([
+    ['plain', 5],
+    ['$&$&', 6],
+    ['$`$`$`', 6],
+    ["$'-$'", 5],
+    ['${1}${1}', 6],
+    ['$1 and', 7],
+  ])('expands %s up to the limit, and no further', (substitution, length) => {
+    const [match] = compileRegex('(345)', BASE_FLAGS, undefined).matchAll('1234567');
+    if (match === undefined) {
+      throw new Error('the test needs a match');
+    }
+    const limits = { ...DEFAULT_LIMITS, maxStringLength: length };
+    expect(expandSubstitution(substitution, match, '1234567', limits)).toHaveLength(length);
+    expect(() =>
+      expandSubstitution(substitution, match, '1234567', {
+        ...limits,
+        maxStringLength: length - 1,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'eval/limit-exceeded' }));
+  });
+});
 
 describe('expandSubstitution', () => {
   const date = '(\\d+)-(\\d+)-(\\d+)';
