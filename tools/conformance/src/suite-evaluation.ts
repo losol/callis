@@ -3,11 +3,11 @@
  * that compare the analysis with the evaluation
  * ([T0024](../../../docs/tasks/T0024-static-analysis.md)): the context expression selects the
  * focus, the expression gets the suite's model, the fake hooks, the input type and the mode of the
- * test, and `compileUnchecked()` leaves every check to the evaluation.
+ * test, and `compileUnchecked()` leaves every check to the evaluation. That function is internal:
+ * it is for tools like this one, and the public API always runs the analysis.
  */
-import { type CompileOptions, compileUnchecked } from '../../../packages/core/src/api/compile.ts';
-import { parseJson } from '../../../packages/core/src/model/lossless-json.ts';
-import type { EvaluationHooks } from '../../../packages/core/src/runtime/hooks.ts';
+import { type CompileOptions, type EvaluationHooks, parseJson } from '@callis/core';
+import { compileUnchecked } from '../../../packages/core/src/api/compile.ts';
 import { compileOptionsFor, expressionOptionsFor, hooksFor } from './engine-adapter.ts';
 import { readFixtureInput } from './fixtures.ts';
 import { evaluationOptions } from './run-suite.ts';

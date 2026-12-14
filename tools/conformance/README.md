@@ -32,8 +32,8 @@ Every mode of `pnpm conformance` writes the Markdown reports, to `docs/conforman
 | `official-examples/` | Official FHIR JSON examples the converted inputs are compared with ([SOURCE.md](official-examples/SOURCE.md)). |
 | `baseline/` | The tests that pass: `r4.txt` and `r5.txt`, one test ID per line, sorted ([below](#baseline-and-ci)). Written by `--update-baseline`. |
 | `src/adapter.ts` | The evaluator adapter interface. |
-| `src/engine-adapter.ts` | The adapter the commands use: the engine's internal API (T0008), with the UCUM unit system. |
-| `src/core-source.ts` | Resolves `@callis/core` to core's source for `pnpm conformance`, so `@callis/ucum` shares the engine's copy of core. |
+| `src/engine-adapter.ts` | The adapter the commands use: the public API of `@callis/core`, with the FHIR models and the UCUM unit system ([below](#plugging-in-an-evaluator)). |
+| `src/core-source.ts` | Resolves `@callis/core` to core's source for `pnpm conformance`, so the adapter and `@callis/ucum` share one copy of core. |
 | `src/parse-suite.ts`, `src/suite.ts` | The test-file parser and model. |
 | `src/classify.ts` | Phase 1, STU or unsupported. |
 | `src/compare.ts` | Typed comparison of results with expected outputs. |
@@ -45,7 +45,27 @@ Every mode of `pnpm conformance` writes the Markdown reports, to `docs/conforman
 
 ## Plugging in an evaluator
 
-The runner never imports `@callis/core`. It calls an `EvaluatorAdapter` ([`src/adapter.ts`](src/adapter.ts)), and [`src/engine-adapter.ts`](src/engine-adapter.ts) chooses which one; it is the only file of the runner that imports the engine. Since T0008 that is an adapter over the engine's internal `compile()`/`evaluateAsync()`; since T0018 it evaluates each suite file with the generated model of its FHIR version (`@callis/fhir-r4` for `r4`, `@callis/fhir-r5` for `r5`), with the choice-type suffix only for `mode="lenient/polymorphics"` ([ADR-0012](../../docs/adr/0012-evaluation-defaults.md)), and parses the inputs with the engine's lossless `parseJson()`, so the decimals keep the precision of the converted fixtures. It compiles with the full UCUM unit system of `@callis/ucum` ([T0006](../../docs/tasks/T0006-quantity.md#design-notes)), also from source: `pnpm conformance` preloads `src/core-source.ts` and the Vitest configs have an alias, so the `@callis/core` that `@callis/ucum` imports is the engine's own source and no build is needed. It reports spec functions, FHIR variables and operators that a later task adds as "not implemented", so a test that expects an error never passes because a feature is missing ([spec notes](../../docs/spec-notes.md#features-that-later-tasks-add)). It passes the fake `conformsTo` and `htmlChecks` hooks of [`src/fake-hooks.ts`](src/fake-hooks.ts) to every evaluation ([T0021](../../docs/tasks/T0021-hooks-async.md)), so the hook-backed functions are measured like the others: `conformsTo()` knows the base profiles of the suite model's resource types and raises an execution error for any other profile, as `testConformsTo3` expects, and `htmlChecks()` checks the element names against FHIR's narrative rules. No suite test needs a terminology provider, so `memberOf()`, `subsumes()` and `subsumedBy()` stay empty. The stub adapter in `src/stub-adapter.ts`, which throws "not implemented" for every evaluation, remains for the runner's own tests. The minimal T0025 public facade deliberately leaves this adapter on the internal API: conformance needs typed values and capabilities deferred from that facade. The expanded API task will switch it when those contracts are public.
+The runner never evaluates with `@callis/core` itself. It calls an `EvaluatorAdapter` ([`src/adapter.ts`](src/adapter.ts)); the one that the commands use is [`src/engine-adapter.ts`](src/engine-adapter.ts). It evaluates with the **public API of `@callis/core`**, so the reports measure what a host gets ([T0038e](../../docs/tasks/T0038e-public-conformance-adapter.md)):
+
+- **Evaluation:** `compile()` with the `model`, `inputType`, `lenient`, `strict` and `units` options, then `evaluateAsync()` with `hooks` and `output: 'typed'`. An expression that static analysis rejects therefore fails as it does for a host.
+- **Model:** each suite file has the generated model of its FHIR version, `@callis/fhir-r4` for `r4` and `@callis/fhir-r5` for `r5`. The choice-type suffix is accepted only for `mode="lenient"` and `mode="lenient/polymorphics"` ([ADR-0012](../../docs/adr/0012-evaluation-defaults.md)).
+- **Inputs and units:** `parseJson()` reads the inputs, so decimals keep the precision of the converted fixtures, and `ucum` from `@callis/ucum` is the unit system ([T0006](../../docs/tasks/T0006-quantity.md#design-notes)).
+- **Hooks:** the fake `conformsTo` and `htmlChecks` hooks of [`src/fake-hooks.ts`](src/fake-hooks.ts) ([T0021](../../docs/tasks/T0021-hooks-async.md)), so the hook-backed functions are measured like the others. `conformsTo()` knows the base profiles of the suite model's resource types and raises an execution error for any other profile, as `testConformsTo3` expects, and `htmlChecks()` checks the element names against FHIR's narrative rules. No suite test needs a terminology provider, so `memberOf()`, `subsumes()` and `subsumedBy()` stay empty.
+- **Planned features:** a spec function, a FHIR variable or a `%terminologies` call that a later task adds is "not implemented", so a test that expects an error never passes because a feature is missing ([spec notes](../../docs/spec-notes.md#features-that-later-tasks-add)). The public `analyze()` tells the adapter which of them the engine does not have yet.
+
+**Run from source.** The packages are read from source, so no build is needed: `pnpm conformance` preloads `src/core-source.ts` and the Vitest configs have an alias, so `@callis/core` is core's own `src/index.ts`, for the adapter and for `@callis/ucum` alike.
+
+**What still uses core's internals**, which the public API does not cover. A unit test keeps the first two rows complete.
+
+| Internal | Used by | Why |
+| --- | --- | --- |
+| `compileUnchecked()` | `src/engine-adapter.ts` | A test with `skipStaticCheck="true"` asks for evaluation without static analysis, which the public `compile()` always runs ([#217](https://github.com/losol/callis/issues/217)). Only the STU test `defineVariable19` (R5) has the attribute; every other test is evaluated with the public API. |
+| `compileUnchecked()` | `src/suite-evaluation.ts` | The soundness test of static analysis (`src/static-analysis.test.ts`) compares the public `analyze()` with evaluation without analysis. A test tool, not part of the measurement. |
+| `model/model-provider.ts` | `src/fhir-xml.ts`, `src/fixture-conversion.ts` | The [XML converter](#converted-xml-inputs) names choice elements with core's own `choiceJsonName()`. It evaluates nothing. |
+
+Unit tests of the runner may also use internals to make values and to check them.
+
+The stub adapter in `src/stub-adapter.ts`, which throws "not implemented" for every evaluation, remains for the runner's own tests.
 
 ```ts
 interface EvaluatorAdapter {
