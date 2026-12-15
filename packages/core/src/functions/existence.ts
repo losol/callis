@@ -5,9 +5,10 @@
  * `=`, through the same kernel as `|`, `in` and `intersect()`.
  */
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
-import { type Collection, EMPTY, fromBoolean } from '../runtime/collection.ts';
+import { type Collection, EMPTY, fromBoolean, type Item } from '../runtime/collection.ts';
 import type { ComparisonContext } from '../runtime/comparison.ts';
 import { itemEquals } from '../runtime/equality.ts';
+import { EqualityIndex } from '../runtime/equality-index.ts';
 import { andThen, isThenable, type MaybePromise } from '../runtime/maybe-promise.ts';
 import { toSystemValue } from '../runtime/node-value.ts';
 import { matchesCriteria } from './criteria.ts';
@@ -20,7 +21,6 @@ import {
   type ParamSpec,
   type TypeHint,
 } from './define.ts';
-import { includesEqual } from './subsetting.ts';
 
 const BOOLEAN: { readonly returns: TypeHint } = Object.freeze({
   returns: Object.freeze({ type: 'Boolean', singleton: true }),
@@ -168,10 +168,7 @@ export const countFunction: FunctionDefinition = defineValueFunction(
 export const distinctFunction: FunctionDefinition = defineValueFunction(
   'distinct',
   0,
-  (input, _args, call) => {
-    const repeated = laterRepeats(input, call.ctx);
-    return repeated.includes(true) ? input.filter((_item, index) => !repeated[index]) : input;
-  },
+  (input, _args, call) => withoutLaterRepeats(input, call.ctx),
   { returns: { fromInput: true } },
 );
 
@@ -185,7 +182,7 @@ export const distinctFunction: FunctionDefinition = defineValueFunction(
 export const isDistinctFunction: FunctionDefinition = defineValueFunction(
   'isDistinct',
   0,
-  (input, _args, call) => fromBoolean(!laterRepeats(input, call.ctx).includes(true)),
+  (input, _args, call) => fromBoolean(withoutLaterRepeats(input, call.ctx) === input),
   BOOLEAN,
 );
 
@@ -274,30 +271,33 @@ function booleansOf(input: Collection, name: string): boolean[] {
   return values;
 }
 
-/** Whether every item of `items` is in `other`, by `=` ({@link includesEqual}). */
+/** Whether every item of `items` is in `other`, by `=` ({@link EqualityIndex.has}). */
 function isSubset(items: Collection, other: Collection, ctx: ComparisonContext): boolean {
-  return items.every((item) => includesEqual(other, item, ctx));
+  const others = new EqualityIndex(ctx, other);
+  return items.every((item) => others.has(item));
 }
 
 /**
- * For each input item, whether a later item equals it: `=` is true for the pair. An undetermined
- * comparison counts as not equal, as 3.0.0 says for `distinct()` and as it does for `|`: dates of
- * different precision, quantities whose units cannot be related, an element that holds only
- * extensions, or complex values whose children cannot be compared. An item already known to
- * repeat is not compared again.
+ * The items that no later item equals, or `input` itself when that is all of them. Equal means that
+ * `=` is true for the pair. An undetermined comparison counts as not equal, as 3.0.0 says for
+ * `distinct()` and as it does for `|`: dates of different precision, quantities whose units cannot
+ * be related, an element that holds only extensions, or complex values whose children cannot be
+ * compared.
+ *
+ * Goes from the last item to the first. An item is compared with every later item, also with those
+ * that repeat themselves, because equality is not transitive.
  */
-function laterRepeats(input: Collection, ctx: ComparisonContext): boolean[] {
-  const repeated: boolean[] = [];
-  for (const item of input) {
-    let index = 0;
-    for (const earlier of input) {
-      if (index === repeated.length) break;
-      if (repeated[index] !== true && itemEquals(earlier, item, ctx) === true) {
-        repeated[index] = true;
-      }
-      index++;
+function withoutLaterRepeats(input: Collection, ctx: ComparisonContext): Collection {
+  // The earlier item stays the left operand of `=`.
+  const later = new EqualityIndex(ctx, EMPTY, (candidate, item) =>
+    itemEquals(item, candidate, ctx),
+  );
+  const result: Item[] = [];
+  for (const item of [...input].reverse()) {
+    if (!later.has(item)) {
+      result.push(item);
     }
-    repeated.push(false);
+    later.add(item);
   }
-  return repeated;
+  return result.length === input.length ? input : result.reverse();
 }
