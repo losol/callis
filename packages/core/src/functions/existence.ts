@@ -8,7 +8,7 @@ import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import { type Collection, EMPTY, fromBoolean } from '../runtime/collection.ts';
 import type { ComparisonContext } from '../runtime/comparison.ts';
 import { itemEquals } from '../runtime/equality.ts';
-import { andThen, isThenable, type MaybePromise } from '../runtime/maybe-promise.ts';
+import { andThen, isThenable, type MaybePromise, runSteps } from '../runtime/maybe-promise.ts';
 import { toSystemValue } from '../runtime/node-value.ts';
 import { matchesCriteria } from './criteria.ts';
 import {
@@ -213,7 +213,9 @@ function findItem(input: Collection, criteria: LambdaArg, wanted: boolean): Mayb
   let index = 0;
   for (const item of input) {
     const matches = matchesCriteria(criteria, item, index);
-    if (isThenable(matches)) return finishFind(matches, input, index + 1, criteria, wanted);
+    if (isThenable(matches)) {
+      return runSteps(finishFind(matches, input, index + 1, criteria, wanted));
+    }
     if (matches === wanted) return true;
     index++;
   }
@@ -221,17 +223,17 @@ function findItem(input: Collection, criteria: LambdaArg, wanted: boolean): Mayb
 }
 
 /** Continue only after the first asynchronous criterion; never start a later item early. */
-async function finishFind(
-  pending: PromiseLike<boolean>,
+function* finishFind(
+  pending: MaybePromise<boolean>,
   input: Collection,
   start: number,
   criteria: LambdaArg,
   wanted: boolean,
-): Promise<boolean> {
-  if ((await pending) === wanted) return true;
+): Generator<MaybePromise<boolean>, boolean, boolean> {
+  if ((yield pending) === wanted) return true;
   for (let index = start; index < input.length; index++) {
     const item = input[index];
-    if (item !== undefined && (await matchesCriteria(criteria, item, index)) === wanted) {
+    if (item !== undefined && (yield matchesCriteria(criteria, item, index)) === wanted) {
       return true;
     }
   }

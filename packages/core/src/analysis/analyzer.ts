@@ -39,7 +39,6 @@ import { iifFunction } from '../functions/conversion.ts';
 import {
   arityOf,
   type FunctionDefinition,
-  type ParamSpec,
   paramAt,
   type TypeExpectation,
 } from '../functions/define.ts';
@@ -310,13 +309,17 @@ class Analyzer {
       case 'FunctionCall':
         return this.#inferCall(node, scope);
       case 'Indexer':
-        return this.#inferIndexer(node, scope);
+        return this.#inferIndexer(
+          node,
+          this.infer(node.target, scope),
+          this.infer(node.index, scope),
+        );
       case 'Unary':
-        return this.#inferUnary(node, scope);
+        return this.#inferUnary(node, this.infer(node.operand, scope));
       case 'Binary':
-        return this.#inferBinary(node, scope);
+        return this.#inferOperands(node, scope);
       case 'TypeOperation':
-        return this.#inferTypeOperation(node, scope);
+        return this.#inferTypeOperation(node, this.infer(node.operand, scope));
       case 'Variable':
         return this.#inferVariable(node);
       case 'This':
@@ -498,9 +501,33 @@ class Analyzer {
   }
 
   #inferCall(node: FunctionCallNode, scope: Scope): Inferred {
-    const name = node.name;
-    const definition = this.#registry.get(name);
     const input = node.target === null ? this.#focusOf(scope) : this.infer(node.target, scope);
+    const definition = this.#checkCall(node, input);
+    if (definition === undefined) {
+      return UNKNOWN;
+    }
+    const types =
+      definition === repeatFunction ? this.#reachableTypes(node, input, scope) : input.types;
+    const scopes = this.#argumentScopes(node, definition, input, types, scope);
+    const values: Inferred[] = [];
+    // Nested arguments recurse through this method, so it keeps its frame small: a loop with few
+    // variables, the rest in methods that return before the next argument (#244).
+    for (let index = 0; index < scopes.length; index++) {
+      const arg = node.args[index];
+      const inner = scopes[index];
+      if (arg !== undefined && inner !== undefined) {
+        const value = this.infer(arg, inner);
+        this.#checkArgument(node, definition, index, value);
+        values[index] = value;
+      }
+    }
+    return this.#callResult(node, definition, input, values);
+  }
+
+  /** The function of a call, after checking its name, the number of arguments and the input. */
+  #checkCall(node: FunctionCallNode, input: Inferred): FunctionDefinition | undefined {
+    const { name, args } = node;
+    const definition = this.#registry.get(name);
     if (definition === undefined) {
       this.#report(
         'error',
@@ -508,144 +535,90 @@ class Analyzer {
         `The function ${name}() is not defined`,
         node,
       );
-      return UNKNOWN;
+      return undefined;
     }
     const { min, max } = arityOf(definition);
-    if (node.args.length < min || node.args.length > max) {
+    if (args.length < min || args.length > max) {
       this.#report(
         'error',
         'semantic/wrong-arity',
-        `Expected ${describeArity(min, max)} for ${name}(), but found ${node.args.length}`,
+        `Expected ${describeArity(min, max)} for ${name}(), but found ${args.length}`,
         node,
       );
     }
     this.#checkExpectation(input, definition.input, node, `the input of ${name}()`);
-    if (definition === iifFunction) {
-      return this.#inferIif(node, input, scope);
-    }
-    if (definition === repeatFunction) {
-      return this.#inferRepeat(node, input, scope);
-    }
-    const values: Inferred[] = [];
-    let target: TypeTarget | undefined;
-    node.args.forEach((arg, index) => {
-      const param = paramAt(definition, index);
-      const what = `the ${param?.name ?? `argument ${index + 1}`} of ${name}()`;
-      switch (param?.kind ?? 'value') {
-        case 'value': {
-          const value = this.infer(arg, scope);
-          values[index] = value;
-          this.#checkExpectation(value, param?.expects, arg, what);
-          break;
-        }
-        case 'lambda': {
-          const inner = this.#lambdaScope(scope, input, param, node);
-          const value = this.infer(arg, inner);
-          values[index] = value;
-          this.#checkExpectation(value, param?.expects, arg, what);
-          break;
-        }
-        case 'type':
-          target = this.#typeTarget(arg, name);
-          break;
-        default:
-          break;
-      }
-    });
-    return this.#callResult(definition, input, values, target);
+    return definition;
   }
 
-  /**
-   * The scope of a lambda argument: the focus is one input item (`where`, `select`), or the whole
-   * input (`iif`), in which case the guards on `$this` carry over when the input is the focus of
-   * the call.
-   */
-  #lambdaScope(
-    scope: Scope,
-    input: Inferred,
-    param: ParamSpec | undefined,
+  /** Checks an argument against what its parameter expects. */
+  #checkArgument(
     node: FunctionCallNode,
-  ): Scope {
-    if (param?.scope === 'input') {
-      return lambdaScope(scope, input, node.target === null);
+    definition: FunctionDefinition,
+    index: number,
+    value: Inferred,
+  ): void {
+    const param = paramAt(definition, index);
+    if (param?.expects !== undefined) {
+      const what = `the ${param.name} of ${node.name}()`;
+      this.#checkExpectation(value, param.expects, node.args[index] ?? node, what);
     }
-    return lambdaScope(scope, { types: input.types, cardinality: 'single', ordered: true }, false);
   }
 
   /**
-   * `iif(criterion, true-result, otherwise-result)`: the criterion is a type guard for the
+   * The scopes of the arguments of a call, or undefined for an argument that is not analyzed: a
+   * type name, and one that `iif()` or `repeat()` does not take. The focus of a lambda argument is
+   * one input item, of the given types, or the whole input (`iif`), in which case the guards on
+   * `$this` carry over when the input is the focus of the call.
+   *
+   * In `iif(criterion, true-result, otherwise-result)` the criterion is a type guard for the
    * branches, each of which is unreachable when the guard rules every type out
    * ([spec notes](https://github.com/losol/callis/blob/main/docs/spec-notes.md#type-guards)).
    */
-  #inferIif(node: FunctionCallNode, input: Inferred, scope: Scope): Inferred {
-    const [criterion, whenTrue, whenFalse] = node.args;
-    const inner = lambdaScope(scope, input, node.target === null);
-    let guard: Guard = NO_GUARD;
-    if (criterion !== undefined) {
-      const result = this.infer(criterion, inner);
-      this.#checkExpectation(
-        result,
-        paramAt(iifFunction, 0)?.expects,
-        criterion,
-        'the criterion of iif()',
-      );
-      guard = this.#guardOf(criterion, inner);
+  #argumentScopes(
+    node: FunctionCallNode,
+    definition: FunctionDefinition,
+    input: Inferred,
+    types: TypeSet,
+    scope: Scope,
+  ): (Scope | undefined)[] {
+    const { args, target } = node;
+    if (definition === iifFunction) {
+      const inner = lambdaScope(scope, input, target === null);
+      const { whenTrue, whenFalse } = args[0] ? this.#guardOf(args[0], inner) : NO_GUARD;
+      return [inner, withConstraints(inner, whenTrue), withConstraints(inner, whenFalse)];
     }
-    const a =
-      whenTrue === undefined
-        ? NOTHING
-        : this.infer(whenTrue, withConstraints(inner, guard.whenTrue));
-    const b =
-      whenFalse === undefined
-        ? NOTHING
-        : this.infer(whenFalse, withConstraints(inner, guard.whenFalse));
-    return {
-      types: unionTypes(a.types, b.types),
-      cardinality: widest(a.cardinality, b.cardinality),
-      ordered: a.ordered && b.ordered,
-    };
+    const scopes: (Scope | undefined)[] = [];
+    for (let index = 0; index < args.length; index++) {
+      const param = paramAt(definition, index);
+      if (param?.kind === 'lambda') {
+        scopes.push(
+          param.scope === 'input'
+            ? lambdaScope(scope, input, target === null)
+            : lambdaScope(scope, { types, cardinality: 'single', ordered: true }, false),
+        );
+      } else {
+        scopes.push(param?.kind === 'type' || definition === repeatFunction ? undefined : scope);
+      }
+    }
+    return scopes;
   }
 
   /**
-   * `repeat(projection)`: the projection is applied to the input items and then to every new item
-   * it gives ([N1 §5.2.4](https://hl7.org/fhirpath/N1/#repeatprojection-expression-collection)),
-   * so inside it the focus may be of any type reachable that way: `Patient.repeat(name | given)`
-   * reaches the names, then their given strings. The reachable types are found first, without
-   * reporting, and the projection is then analyzed once with all of them, so an element that one
-   * reachable type has is not an error. The result holds what the projection gives, and may have
-   * any number of items.
+   * The types the focus of a `repeat()` projection may have. The projection is applied to the
+   * input items and then to every new item it gives ([N1 §5.2.4](https://hl7.org/fhirpath/N1/#repeatprojection-expression-collection)),
+   * so these are the input types, plus what the projection gives on them, and so on until no new
+   * type comes: `Patient.repeat(name | given)` reaches the names, then their given strings. The
+   * projection is then analyzed once with all of them, so an element that one reachable type has
+   * is not an error.
+   *
+   * Unknown when the input types are unknown, when the projection gives an unknown type, when the
+   * walk does not settle, or when the analysis has spent its {@link SILENT_VISIT_BUDGET}. An
+   * analyzer of its own takes the diagnostics of these passes, which the final pass reports.
    */
-  #inferRepeat(node: FunctionCallNode, input: Inferred, scope: Scope): Inferred {
-    const [projection] = node.args;
-    if (projection === undefined) {
-      // The arity is already reported.
-      return UNKNOWN;
-    }
-    const focus: Inferred = {
-      types: this.#reachableTypes(projection, input, scope),
-      cardinality: 'single',
-      ordered: true,
-    };
-    const result = this.infer(projection, lambdaScope(scope, focus, false));
-    // The result is the projected items, in the order the walk finds them: undefined when the
-    // projection's is, as for repeat(children()).
-    return {
-      types: result.types,
-      cardinality: 'collection',
-      ordered: input.ordered && result.ordered,
-    };
-  }
-
-  /**
-   * The types the focus of a `repeat()` projection may have: the input types, plus what the
-   * projection gives on them, and so on until no new type comes. Unknown when the input types
-   * are unknown, when the projection gives an unknown type, when the walk does not settle, or
-   * when the analysis has spent its {@link SILENT_VISIT_BUDGET}. An analyzer of its own takes the
-   * diagnostics of these passes, which the final pass reports.
-   */
-  #reachableTypes(projection: ExpressionNode, input: Inferred, scope: Scope): TypeSet {
+  #reachableTypes(node: FunctionCallNode, input: Inferred, scope: Scope): TypeSet {
+    const projection = node.args[0];
     let types = input.types;
-    if (types === undefined) {
+    if (types === undefined || projection === undefined) {
       return undefined;
     }
     const silent = new Analyzer(
@@ -726,13 +699,34 @@ class Analyzer {
 
   /** What a call returns: by the function for the ones whose result depends on their arguments, otherwise by its `returns` hint. */
   #callResult(
+    node: FunctionCallNode,
     definition: FunctionDefinition,
     input: Inferred,
     values: readonly Inferred[],
-    target: TypeTarget | undefined,
   ): Inferred {
+    let target: TypeTarget | undefined;
+    for (let index = 0; index < node.args.length; index++) {
+      const arg = node.args[index];
+      if (arg !== undefined && paramAt(definition, index)?.kind === 'type') {
+        target = this.#typeTarget(arg, node.name);
+      }
+    }
     if (definition === isFunction) {
       return singleOf('Boolean');
+    }
+    if (definition === iifFunction) {
+      const [, a = NOTHING, b = NOTHING] = values;
+      return {
+        types: unionTypes(a.types, b.types),
+        cardinality: widest(a.cardinality, b.cardinality),
+        ordered: a.ordered && b.ordered,
+      };
+    }
+    if (definition === repeatFunction && values[0] !== undefined) {
+      // The projected items, any number of them, in the order the walk finds them: undefined when
+      // the projection's is, as for repeat(children()).
+      const { types, ordered } = values[0];
+      return { types, cardinality: 'collection', ordered: input.ordered && ordered };
     }
     if (definition === asFunction) {
       return this.#applyTarget(input, target, 'is', true);
@@ -783,8 +777,7 @@ class Analyzer {
     };
   }
 
-  #inferTypeOperation(node: TypeOperationNode, scope: Scope): Inferred {
-    const operand = this.infer(node.operand, scope);
+  #inferTypeOperation(node: TypeOperationNode, operand: Inferred): Inferred {
     this.#checkSingleton(operand, node.operand, `the operand of ${node.op}`);
     const [first, ...rest] = node.type.identifiers;
     if (first === undefined) {
@@ -806,9 +799,7 @@ class Analyzer {
    * item of the target, chosen by its position, which is undefined after `children()` or
    * `descendants()`.
    */
-  #inferIndexer(node: IndexerNode, scope: Scope): Inferred {
-    const target = this.infer(node.target, scope);
-    const index = this.infer(node.index, scope);
+  #inferIndexer(node: IndexerNode, target: Inferred, index: Inferred): Inferred {
     this.#checkExpectation(index, INDEX, node.index, 'the index', true);
     this.#checkOrdered(target, node, 'the indexer');
     return { types: target.types, cardinality: 'single', ordered: true };
@@ -818,8 +809,7 @@ class Analyzer {
    * `+x` and `-x` ([N1 §6.6](https://hl7.org/fhirpath/N1/#math)) take a number or a Quantity,
    * and give its System value: `-Patient.telecom.rank` is an Integer, not a `positiveInt`.
    */
-  #inferUnary(node: UnaryNode, scope: Scope): Inferred {
-    const operand = this.infer(node.operand, scope);
+  #inferUnary(node: UnaryNode, operand: Inferred): Inferred {
     this.#checkExpectation(operand, POLARITY, node, `the operand of unary ${node.op}`, true);
     return { types: this.#convertedTypes(operand, POLARITY), cardinality: 'single', ordered: true };
   }
@@ -839,69 +829,91 @@ class Analyzer {
     return types.filter((type) => fitsExpectation(type, expected, model));
   }
 
-  #inferBinary(node: BinaryNode, scope: Scope): Inferred {
+  /** An operator: its operands, each checked before the next is analyzed, and its result. */
+  #inferOperands(node: BinaryNode, scope: Scope): Inferred {
+    const left = this.#checkOperand(node, node.left, 'left', this.infer(node.left, scope));
+    const right = this.infer(node.right, this.#rightScope(node, scope));
+    return this.#inferBinary(node, left, this.#checkOperand(node, node.right, 'right', right));
+  }
+
+  #inferBinary(node: BinaryNode, left: Inferred, right: Inferred): Inferred {
     switch (node.op) {
       case 'and':
       case 'or':
       case 'xor':
       case 'implies':
-        return this.#inferLogic(node, scope);
+        return singleOf('Boolean');
+      case '&':
+        return singleOf('String');
       case '|':
-        return unionOf(this.infer(node.left, scope), this.infer(node.right, scope));
-      case 'in': {
-        const left = this.infer(node.left, scope);
-        this.infer(node.right, scope);
+        return unionOf(left, right);
+      case 'in':
         this.#checkSingleton(left, node.left, 'the left operand of in');
         return singleOf('Boolean');
-      }
-      case 'contains': {
-        this.infer(node.left, scope);
-        const right = this.infer(node.right, scope);
+      case 'contains':
         this.#checkSingleton(right, node.right, 'the right operand of contains');
         return singleOf('Boolean');
-      }
       case '=':
       case '!=':
       case '~':
       case '!~':
-        return this.#inferEquality(node, scope);
+        return this.#inferEquality(node, left, right);
       case '<':
       case '>':
       case '<=':
       case '>=':
-        return this.#inferComparison(node, scope);
-      case '&':
-        return this.#inferConcatenation(node, scope);
+        return this.#inferComparison(node, left, right);
       case '+':
       case '-':
       case '*':
       case '/':
       case 'div':
       case 'mod':
-        return this.#inferArithmetic(node, node.op, scope);
+        return this.#inferArithmetic(node, node.op, left, right);
       default:
         return assertNever(node.op, 'operator');
     }
   }
 
   /**
-   * `and`, `or`, `xor` and `implies` ([N1 §6.5](https://hl7.org/fhirpath/N1/#boolean-logic)):
-   * each operand is a Boolean by singleton evaluation. The left operand is a type guard for the
-   * right one: `A and B` and `A implies B` analyze `B` as if `A` were true, `A or B` as if `A`
-   * were false ([spec notes](https://github.com/losol/callis/blob/main/docs/spec-notes.md#type-guards)).
+   * Checks an operand of the operators that take each operand on its own, before the next operand
+   * is analyzed: the logical operators take Booleans by singleton evaluation
+   * ([N1 §6.5](https://hl7.org/fhirpath/N1/#boolean-logic)), and `&` takes Strings, and an empty
+   * operand as `''` ([N1 §6.6.6](https://hl7.org/fhirpath/N1/#string-concatenation)).
    */
-  #inferLogic(node: BinaryNode, scope: Scope): Inferred {
-    const left = this.infer(node.left, scope);
-    this.#checkExpectation(left, BOOLEAN, node.left, `the left operand of ${node.op}`);
-    let rightScope = scope;
-    if (node.op === 'and' || node.op === 'implies') {
-      rightScope = withConstraints(scope, this.#guardOf(node.left, scope).whenTrue);
-    } else if (node.op === 'or') {
-      rightScope = withConstraints(scope, this.#guardOf(node.left, scope).whenFalse);
+  #checkOperand(
+    { op }: BinaryNode,
+    operand: ExpressionNode,
+    side: 'left' | 'right',
+    inferred: Inferred,
+  ): Inferred {
+    if (op === 'and' || op === 'or' || op === 'xor' || op === 'implies') {
+      this.#checkExpectation(inferred, BOOLEAN, operand, `the ${side} operand of ${op}`);
+    } else if (op === '&') {
+      this.#checkSingleton(inferred, operand, 'an operand of &');
+      const kinds = kindsOf(inferred.types, this.#model);
+      if (kinds !== undefined && kinds.length > 0 && !kinds.includes('String')) {
+        this.#report(
+          this.#operatorSeverity(),
+          'semantic/type-mismatch',
+          `& takes Strings, but found ${withArticle(describeTypes(inferred.types ?? []))}`,
+          operand,
+        );
+      }
     }
-    const right = this.infer(node.right, rightScope);
-    this.#checkExpectation(right, BOOLEAN, node.right, `the right operand of ${node.op}`);
-    return singleOf('Boolean');
+    return inferred;
+  }
+
+  /**
+   * The scope of the right operand. The left operand of `and`, `or` and `implies` is a type guard
+   * for the right one: `A and B` and `A implies B` analyze `B` as if `A` were true, `A or B` as
+   * if `A` were false ([spec notes](https://github.com/losol/callis/blob/main/docs/spec-notes.md#type-guards)).
+   */
+  #rightScope({ op, left }: BinaryNode, scope: Scope): Scope {
+    if (op === 'and' || op === 'implies') {
+      return withConstraints(scope, this.#guardOf(left, scope).whenTrue);
+    }
+    return op === 'or' ? withConstraints(scope, this.#guardOf(left, scope).whenFalse) : scope;
   }
 
   /**
@@ -972,9 +984,7 @@ class Analyzer {
    * N1 §11: a single item compared with a collection, and two single items that can never be
    * equal because of their types.
    */
-  #inferEquality(node: BinaryNode, scope: Scope): Inferred {
-    const left = this.infer(node.left, scope);
-    const right = this.infer(node.right, scope);
+  #inferEquality(node: BinaryNode, left: Inferred, right: Inferred): Inferred {
     // An operand that can have no item makes the result empty, which is safe.
     if (this.#strict && !isNothing(left) && !isNothing(right)) {
       const single = left.cardinality === 'single' && right.cardinality === 'single';
@@ -1005,9 +1015,7 @@ class Analyzer {
    * `<`, `>`, `<=` and `>=` ([N1 §6.2](https://hl7.org/fhirpath/N1/#comparison)) order two single
    * values of types that have an order; other types raise `eval/type-mismatch`.
    */
-  #inferComparison(node: BinaryNode, scope: Scope): Inferred {
-    const left = this.infer(node.left, scope);
-    const right = this.infer(node.right, scope);
+  #inferComparison(node: BinaryNode, left: Inferred, right: Inferred): Inferred {
     this.#checkSingleton(left, node.left, `the left operand of ${node.op}`);
     this.#checkSingleton(right, node.right, `the right operand of ${node.op}`);
     this.#checkPairs(
@@ -1020,31 +1028,16 @@ class Analyzer {
     return singleOf('Boolean');
   }
 
-  /** `&` takes Strings, and an empty operand as `''` ([N1 §6.6.6](https://hl7.org/fhirpath/N1/#string-concatenation)). */
-  #inferConcatenation(node: BinaryNode, scope: Scope): Inferred {
-    for (const operand of [node.left, node.right]) {
-      const inferred = this.infer(operand, scope);
-      this.#checkSingleton(inferred, operand, 'an operand of &');
-      const kinds = kindsOf(inferred.types, this.#model);
-      if (kinds !== undefined && kinds.length > 0 && !kinds.includes('String')) {
-        this.#report(
-          this.#operatorSeverity(),
-          'semantic/type-mismatch',
-          `& takes Strings, but found ${withArticle(describeTypes(inferred.types ?? []))}`,
-          operand,
-        );
-      }
-    }
-    return singleOf('String');
-  }
-
   /**
    * The math operators ([N1 §6.6](https://hl7.org/fhirpath/N1/#math)), including `+` on Strings
    * and `+`/`-` on a date/time value and a quantity.
    */
-  #inferArithmetic(node: BinaryNode, op: ArithmeticOperator, scope: Scope): Inferred {
-    const left = this.infer(node.left, scope);
-    const right = this.infer(node.right, scope);
+  #inferArithmetic(
+    node: BinaryNode,
+    op: ArithmeticOperator,
+    left: Inferred,
+    right: Inferred,
+  ): Inferred {
     this.#checkSingleton(left, node.left, `the left operand of ${op}`);
     this.#checkSingleton(right, node.right, `the right operand of ${op}`);
     if (isNothing(left) || isNothing(right)) {
