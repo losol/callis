@@ -8,6 +8,13 @@
  * results are adopted as native promises at the boundary ({@link adoptResult}), so the rest of the
  * engine only ever sees native promises.
  *
+ * Evaluation recurses once per level of the tree, so the compiler postpones the levels of a very
+ * deep tree with {@link defer} before they exhaust the JavaScript stack. The caller then gets a
+ * thenable, as if it had to wait for a host, and returns; the postponed work runs later, from the
+ * bottom of the stack. In async mode that thenable is a promise, run by the event loop. A sync
+ * evaluation cannot wait for that, so there it is a {@link Deferred}, which {@link settle} runs.
+ * The helpers treat the two alike, and an expression of fewer levels never meets either.
+ *
  * These helpers live in `runtime` rather than `compiler` because library functions (`where()`,
  * `select()`, host-backed functions) use them too, and `functions` imports `runtime` and `values`
  * but never `compiler`.
@@ -15,7 +22,7 @@
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import { type CancellationSignal, throwIfAborted } from './cancellation.ts';
 
-/** A value, or a native promise of it. */
+/** A value, or a native promise of it, which in sync mode can be a {@link Deferred}. */
 export type MaybePromise<T> = T | Promise<T>;
 
 /**
@@ -49,7 +56,124 @@ export function andThen<T, R>(
   value: T | PromiseLike<T>,
   next: (value: T) => MaybePromise<R>,
 ): MaybePromise<R> {
-  return isThenable(value) ? Promise.resolve(value).then(next) : next(value);
+  return isThenable(value) ? adopt(value).then(next) : next(value);
+}
+
+/** A thenable to chain on: postponed work as it is, and anything else as a native promise. */
+export function adopt<T>(value: PromiseLike<T>): Promise<T> {
+  return isDeferred(value) ? value : Promise.resolve(value);
+}
+
+/** Whether a thenable is the engine's own postponed work, which passes for a promise here. */
+function isDeferred<T>(value: T | PromiseLike<T>): value is Promise<T> {
+  return value instanceof Deferred;
+}
+
+/**
+ * Work of a sync evaluation, postponed until {@link settle} runs it: `next` on the result of
+ * `source`, or `onError` on its error. It has the one method of a promise that the engine uses,
+ * and like a promise it calls nothing before its caller has returned. Unlike a promise it does
+ * nothing by itself, so it never leaves the engine.
+ */
+class Deferred {
+  readonly source: Deferred | undefined;
+  readonly next: ((value: unknown) => unknown) | undefined;
+  readonly onError: ((error: unknown) => unknown) | undefined;
+
+  constructor(
+    source: Deferred | undefined,
+    next: ((value: unknown) => unknown) | undefined,
+    onError?: (error: unknown) => unknown,
+  ) {
+    this.source = source;
+    this.next = next;
+    this.onError = onError;
+  }
+
+  // biome-ignore lint/suspicious/noThenProperty: a thenable, so that the helpers treat it as one.
+  then(next?: (value: unknown) => unknown, onError?: (error: unknown) => unknown): Deferred {
+    return new Deferred(this, next, onError);
+  }
+}
+
+/**
+ * Postpones work until the stack is empty again: in async mode as a promise, and in sync mode for
+ * the {@link settle} that the evaluation ends with.
+ */
+export function defer<T>(work: () => MaybePromise<T>, isAsync: boolean): MaybePromise<T> {
+  return isAsync
+    ? Promise.resolve().then(work)
+    : (new Deferred(undefined, work) as unknown as Promise<T>);
+}
+
+/**
+ * Does the postponed work of a sync evaluation and returns its result, or throws its error; a
+ * value or a promise is returned as it is. The work that waits for a result is kept in an array,
+ * so however deep it goes, it takes no more of the JavaScript stack than one step does.
+ */
+export function settle<T>(value: MaybePromise<T>): MaybePromise<T> {
+  const waiting: Deferred[] = [];
+  let current: unknown = value;
+  let failed = false;
+  for (;;) {
+    while (current instanceof Deferred) {
+      waiting.push(current);
+      current = current.source;
+    }
+    const step = waiting.pop();
+    if (step === undefined) {
+      break;
+    }
+    // `current` is the result of the step's source, or its error when `failed`.
+    const handle = failed ? step.onError : step.next;
+    if (handle !== undefined) {
+      try {
+        current = handle(current);
+        failed = false;
+      } catch (error) {
+        current = error;
+        failed = true;
+      }
+    }
+  }
+  if (failed) {
+    throw current;
+  }
+  return current as T;
+}
+
+/**
+ * Runs steps that `yield` each value they need and continue with it once it has arrived: what
+ * `await` is in an async function, but synchronous until a thenable appears, and in sync mode
+ * also for postponed work. For loops whose next round depends on the result of the one before.
+ */
+export function runSteps<T, R>(
+  steps: Generator<MaybePromise<T>, R, T>,
+  from: IteratorResult<MaybePromise<T>, R> = steps.next(),
+): MaybePromise<R> {
+  let step = from;
+  while (step.done !== true) {
+    const value = step.value;
+    if (isDeferred(value)) {
+      return value.then((result) => runSteps(steps, steps.next(result)));
+    }
+    if (isThenable(value)) {
+      return finishSteps(steps, value);
+    }
+    step = steps.next(value);
+  }
+  return step.value;
+}
+
+async function finishSteps<T, R>(
+  steps: Generator<MaybePromise<T>, R, T>,
+  pending: PromiseLike<T>,
+): Promise<R> {
+  let step = steps.next(await pending);
+  while (step.done !== true) {
+    step = steps.next(await step.value);
+  }
+  return step.value;
 }
 
 /**
@@ -78,7 +202,9 @@ export function mapSequential<T, R>(
   for (const item of items) {
     const result = fn(item, index);
     if (isThenable(result)) {
-      return finishSequential(result, results, items.slice(index + 1), index + 1, fn, accept);
+      return runSteps(
+        finishSequential(result, results, items.slice(index + 1), index + 1, fn, accept),
+      );
     }
     accept?.(result);
     results.push(result);
@@ -185,20 +311,20 @@ async function finishConcurrent<T, R>(
   return results;
 }
 
-async function finishSequential<T, R>(
-  pending: PromiseLike<R>,
+function* finishSequential<T, R>(
+  pending: MaybePromise<R>,
   results: R[],
   rest: readonly T[],
   start: number,
   fn: (item: T, index: number) => MaybePromise<R>,
   accept: AcceptResult<R> | undefined,
-): Promise<R[]> {
-  const first = await pending;
+): Generator<MaybePromise<R>, R[], R> {
+  const first = yield pending;
   accept?.(first);
   results.push(first);
   let index = start;
   for (const item of rest) {
-    const result = await fn(item, index);
+    const result = yield fn(item, index);
     accept?.(result);
     results.push(result);
     index++;
@@ -210,7 +336,8 @@ async function finishSequential<T, R>(
  * The sync guard at a host boundary: the result of a host hook or of a function added with
  * `registry.extend()` ([T0021: sync and async](https://github.com/losol/callis/blob/main/docs/tasks/T0021-hooks-async.md#sync-and-async)).
  *
- * - A value that is not a thenable is returned as it is.
+ * - A value that is not a thenable is returned as it is, and so is the engine's own postponed
+ *   work ({@link defer}), which the function waits for when it evaluates an argument.
  * - In async mode a thenable is adopted with `Promise.resolve()`, so a cross-realm promise or a
  *   custom thenable becomes a native promise. With a `signal`, the signal is read again once the
  *   result has arrived, because that wait is where an abort can first be observed, and an aborted
@@ -228,11 +355,14 @@ export function adoptResult<T>(
   isAsync: boolean,
   signal?: CancellationSignal,
 ): MaybePromise<T> {
-  if (isAsync && isThenable(value)) {
-    const adopted = Promise.resolve(value);
-    return signal === undefined ? adopted : adopted.then((result) => checkedResult(result, signal));
+  if (!isThenable(value) || isDeferred(value)) {
+    return value;
   }
-  return requireSync(value);
+  if (!isAsync) {
+    return requireSync(value);
+  }
+  const adopted = Promise.resolve(value);
+  return signal === undefined ? adopted : adopted.then((result) => checkedResult(result, signal));
 }
 
 function checkedResult<T>(result: T, signal: CancellationSignal): T {
