@@ -499,6 +499,24 @@ Implemented in `packages/core/src/values/datetime/` ([T0005](tasks/T0005-date-ti
 
 How the conformance runner ([T0022](tasks/T0022-conformance-runner.md), [`tools/conformance`](../tools/conformance/README.md)) reads the attributes of the [HL7 test suite](https://github.com/FHIR/fhir-test-cases/tree/master/r5/fhirpath). The test schema is vendored as `tools/conformance/fixtures/r5/testSchema.xsd`.
 
+### Phase-1 tests that do not pass
+
+- **Spec:** phase 1 is the normative content of N1, its math functions and the FHIR additions, read as 3.0.0 clarifies them ([ADR-0001](adr/0001-spec-baseline.md)).
+- **Tests:** every phase-1 test of the R4 and R5 suites passes except the ones below. All but `htmlTest01` are skipped as exceptions (`tools/conformance/src/exceptions.ts`): the suite expects something else than the rule Callis follows. `htmlTest01` runs and fails.
+
+  | Tests | Suites | Why |
+  | --- | --- | --- |
+  | `testLessThan29`, `testGreaterThan29`, `testLessOrEqual28` | R4, R5 | 3.0.0 lets calendar years and months be ordered after conversion; the suite expects empty ([entry](#ordering-calendar-years-and-months)). |
+  | `testEquality23`, `testNEquality17` | R4, R5 | A value without a timezone offset is UTC; the suite expects empty ([entry](#a-value-without-a-timezone-offset-is-utc)). |
+  | `testFHIRPathAsFunction11`, `testFHIRPathAsFunction16` | R4, R5 | `code` derives from `string`, so `as(string)` and `ofType(string)` keep a code; the suite expects empty ([entry](#fhir-primitives-in-is-as-and-oftype)). |
+  | `testType22` | R4, R5 | `System.Patient` does not resolve, which is an error; the suite expects false ([entry](#unresolved-type-specifiers-are-execution-errors)). |
+  | `testPolymorphismIsA3` | R4, R5 | 3.0.0 makes `is` on empty input false; the suite expects empty, as N1 says ([entry](#is-on-empty-input-is-false)). |
+  | `testPlusDate19` | R4 | The R4 copy ignores the fraction of `0.1 's'`; Callis follows the R5 copy and 3.0.0 ([entry](#fractions-in-datetime-arithmetic)). |
+  | `testDistinct29`, `testDistinct36` | R5 | 3.0.0 counts items whose equality is undetermined as distinct; the suite expects empty ([entry](#distinct-and-isdistinct)). |
+  | `htmlTest01` | R5 | Its expression uses the reserved word `div` as a name without backticks, which the grammar does not allow ([entry](#reserved-div-in-an-html-fixture), [#90](https://github.com/losol/callis/issues/90)). |
+
+- **Decision:** a phase-1 test may only fail or be skipped when it is in this table. The reports for [R4](https://callis.losol.no/conformance/r4) and [R5](https://callis.losol.no/conformance/r5) show the result of every test on the main branch. Their *STU* tests fail until the phase-2 task they name is done, and their *Unsupported* tests are out of scope ([modes](#modes)). There is no R6 suite ([FHIR versions](roadmap.md#fhir-versions)).
+
 ### Semantic errors found during evaluation
 
 - **Spec:** [N1 §11](https://hl7.org/fhirpath/N1/#type-safety-and-strict-evaluation) lets an implementation check types at compile time or at run time.
