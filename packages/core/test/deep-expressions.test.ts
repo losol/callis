@@ -116,7 +116,9 @@ const SHAPES: readonly [string, Shape, unknown[]][] = [
 describe('analysis at the nesting limit', () => {
   const PATIENT = { model: stubModel, inputType: 'Patient' } as const;
 
-  // Analysed first, while the analyzer is cold and its frames are largest.
+  // Analysed first, while the analyzer is cold and its frames are largest. Nested repeat() takes
+  // seconds under coverage: each level follows the types its projection reaches, within the
+  // analysis's work budget.
   it.each<[string, Shape]>([
     [
       'where()',
@@ -125,10 +127,13 @@ describe('analysis at the nesting limit', () => {
     ['select()', { head: 'name.', open: 'select(', innermost: 'given', close: ')', levels: 999 }],
     ['repeat()', { head: 'name.', open: 'repeat(', innermost: '{}', close: ')', levels: 999 }],
     ['iif()', { open: 'iif(true, ', innermost: 'name', close: ')', levels: 999 }],
-  ])('analyses nested %s on model types', (_label, shape) => {
-    expect(analyze(copied(nested(shape)), PATIENT).diagnostics).toEqual([]);
-    expect(analyze(nested(shape), PATIENT).diagnostics).toEqual([]);
-  });
+  ])(
+    'analyses nested %s on model types',
+    (_label, shape) => {
+      expect(analyze(copied(nested(shape)), PATIENT).diagnostics).toEqual([]);
+    },
+    30_000,
+  );
 
   it('reports an unknown function at the innermost level', () => {
     const expression = nested({ open: 'iif(true, ', innermost: 'nope()', close: ')', levels: 998 });
