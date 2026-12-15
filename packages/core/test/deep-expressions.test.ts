@@ -34,10 +34,24 @@ function nested(shape: Shape, levels = shape.levels): string {
 
 /**
  * A copy of the syntax tree, as a host builds one by hand. Analysing such a copy takes more stack
- * than analysing the parser's own tree, so the analysis tests use copies.
+ * than analysing the parser's own tree, so the analysis tests use copies. It is copied with an
+ * explicit stack: `structuredClone()` recurses, and overflows on a tree this deep in Node.js 22.
  */
 function copied(expression: string): ExpressionNode {
-  return structuredClone(parse(expression));
+  const root = {};
+  const pending: [source: object, target: object][] = [[parse(expression), root]];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const [source, target] = entry;
+    for (const [key, value] of Object.entries(source)) {
+      let copy: unknown = value;
+      if (typeof value === 'object' && value !== null) {
+        copy = Array.isArray(value) ? [] : {};
+        pending.push([value, copy as object]);
+      }
+      Reflect.set(target, key, copy);
+    }
+  }
+  return root as ExpressionNode;
 }
 
 const INPUT = { a: [1, 2], zero: [0] };
