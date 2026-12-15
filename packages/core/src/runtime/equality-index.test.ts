@@ -80,6 +80,17 @@ describe('EqualityIndex', () => {
     expect(indexOf([local]).has(utc)).toBe(false);
   });
 
+  // https://hl7.org/fhirpath/N1/#equals: complex values compare their children with `=`
+  it('finds a complex value by one whose dates are the same moments, written differently', () => {
+    const utc = node({ start: '2020-01-01T00:00:00Z', end: '2020-01-02T00:00:00Z' }, 'Period');
+    const east = node(
+      { start: '2020-01-01T05:00:00+05:00', end: '2020-01-02T05:00:00+05:00' },
+      'Period',
+    );
+    expect(itemEquals(utc, east, withModel)).toBe(true);
+    expect(indexOf([utc], withModel).has(east)).toBe(true);
+  });
+
   // docs/spec-notes.md#model-less-date-convenience
   it('finds a date by the untyped text that stands for it, and the text by itself', () => {
     const text = node('1974-12-25');
