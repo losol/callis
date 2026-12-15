@@ -45,6 +45,13 @@ export function isWithinDecimalBounds(coefficient: bigint, scale: number): boole
 }
 
 /**
+ * Passed by the factories and the arithmetic to the constructor. TypeScript's `private` does not
+ * stop JavaScript code from calling `new Decimal(…)`, so the constructor rejects a call without it
+ * and makes only values with a `bigint` coefficient and a scale within the bound.
+ */
+const CREATE: unique symbol = Symbol('Decimal.create');
+
+/**
  * An exact decimal number that keeps its precision: `value = coefficient × 10^-scale`.
  *
  * The scale is the number of digits after the decimal point and is never negative. It is part of
@@ -60,16 +67,21 @@ export function isWithinDecimalBounds(coefficient: bigint, scale: number): boole
  */
 export class Decimal {
   /** `0`, with scale 0. */
-  static readonly ZERO: Decimal = new Decimal(0n, 0);
+  static readonly ZERO: Decimal = new Decimal(0n, 0, CREATE);
   /** `1`, with scale 0. */
-  static readonly ONE: Decimal = new Decimal(1n, 0);
+  static readonly ONE: Decimal = new Decimal(1n, 0, CREATE);
 
   /** The unscaled digits, with the sign. */
   readonly coefficient: bigint;
   /** The number of digits after the decimal point, ≥ 0. */
   readonly scale: number;
 
-  private constructor(coefficient: bigint, scale: number) {
+  private constructor(coefficient: bigint, scale: number, token: typeof CREATE) {
+    if (token !== CREATE) {
+      throw invalidArgument(
+        'Use Decimal.of(), Decimal.parse() or Decimal.fromNumber() to make a Decimal',
+      );
+    }
     this.coefficient = coefficient;
     this.scale = scale;
   }
@@ -77,11 +89,15 @@ export class Decimal {
   /**
    * Creates `coefficient × 10^-scale`.
    *
-   * @throws FhirPathEvaluationError `eval/invalid-argument` if `scale` is not a non-negative integer,
-   *   or if the value is outside the {@link MAX_DECIMAL_DIGITS} bound.
+   * @throws FhirPathEvaluationError `eval/invalid-argument` if `coefficient` is not a `bigint`, as
+   *   JavaScript callers can pass, if `scale` is not a non-negative integer, or if the value is
+   *   outside the {@link MAX_DECIMAL_DIGITS} bound.
    * @example `Decimal.of(254n, 2).toString()` is `'2.54'`.
    */
   static of(coefficient: bigint, scale = 0): Decimal {
+    if (typeof coefficient !== 'bigint') {
+      throw invalidArgument('A Decimal coefficient must be a bigint');
+    }
     if (!Number.isSafeInteger(scale) || scale < 0) {
       throw invalidArgument('A Decimal scale must be a non-negative integer');
     }
@@ -90,12 +106,14 @@ export class Decimal {
         `A Decimal has at most ${MAX_DECIMAL_DIGITS} digits and a scale of at most ${MAX_DECIMAL_DIGITS}`,
       );
     }
-    return new Decimal(coefficient, scale);
+    return new Decimal(coefficient, scale, CREATE);
   }
 
   /** The value, or `undefined` (overflow or underflow) if it is outside the bound. */
   private static bounded(coefficient: bigint, scale: number): Decimal | undefined {
-    return isWithinDecimalBounds(coefficient, scale) ? new Decimal(coefficient, scale) : undefined;
+    return isWithinDecimalBounds(coefficient, scale)
+      ? new Decimal(coefficient, scale, CREATE)
+      : undefined;
   }
 
   /**
@@ -122,7 +140,7 @@ export class Decimal {
       return undefined;
     }
     const digits = BigInt(allDigits);
-    return new Decimal(sign === '-' ? -digits : digits, fraction.length);
+    return new Decimal(sign === '-' ? -digits : digits, fraction.length, CREATE);
   }
 
   /**
@@ -153,7 +171,7 @@ export class Decimal {
     if (!Number.isInteger(value)) {
       throw invalidArgument('Decimal.fromInteger() expects an integer');
     }
-    return new Decimal(BigInt(value), 0);
+    return new Decimal(BigInt(value), 0, CREATE);
   }
 
   /** `-1`, `0` or `1`, by the sign of the value. */
@@ -311,12 +329,12 @@ export class Decimal {
       return undefined;
     }
     const scale = Math.max(this.scale, divisor.scale);
-    return new Decimal(rescale(this, scale) % rescale(divisor, scale), scale);
+    return new Decimal(rescale(this, scale) % rescale(divisor, scale), scale, CREATE);
   }
 
   /** The value with the opposite sign and the same scale. */
   negate(): Decimal {
-    return new Decimal(-this.coefficient, this.scale);
+    return new Decimal(-this.coefficient, this.scale, CREATE);
   }
 
   /**
@@ -347,7 +365,11 @@ export class Decimal {
     if (precision >= this.scale) {
       return this;
     }
-    return new Decimal(divideRounded(this.coefficient, pow10(this.scale - precision)), precision);
+    return new Decimal(
+      divideRounded(this.coefficient, pow10(this.scale - precision)),
+      precision,
+      CREATE,
+    );
   }
 
   /**
@@ -356,7 +378,7 @@ export class Decimal {
    * @see https://hl7.org/fhirpath/N1/#truncate-integer
    */
   truncate(): Decimal {
-    return this.scale === 0 ? this : new Decimal(this.coefficient / pow10(this.scale), 0);
+    return this.scale === 0 ? this : new Decimal(this.coefficient / pow10(this.scale), 0, CREATE);
   }
 
   /**
@@ -367,7 +389,7 @@ export class Decimal {
   floor(): Decimal {
     const truncated = this.truncate();
     return this.coefficient < 0n && !this.isInteger()
-      ? new Decimal(truncated.coefficient - 1n, 0)
+      ? new Decimal(truncated.coefficient - 1n, 0, CREATE)
       : truncated;
   }
 
@@ -379,7 +401,7 @@ export class Decimal {
   ceiling(): Decimal {
     const truncated = this.truncate();
     return this.coefficient > 0n && !this.isInteger()
-      ? new Decimal(truncated.coefficient + 1n, 0)
+      ? new Decimal(truncated.coefficient + 1n, 0, CREATE)
       : truncated;
   }
 
