@@ -13,7 +13,11 @@ const BUDGETS: Readonly<Record<string, number>> = {
   // that was already at the budget, and from 50 kB with the public parser, the checks of
   // hand-made syntax trees and the compile cache (T0038c), which added about 3.5 kB to a bundle
   // of 48.7 kB.
-  '@callis/core': 54 * 1024,
+  // 2026-12-15: raised from 54 kB to 58 kB. The bundle grew to 54.02 kB with the string limit
+  // `maxStringLength` (#262), the index for set operations (#268) and the run-time guard of the
+  // Decimal constructor (#251), and the stack-safety fixes (#269, #271) and phase 2 add more.
+  // Splitting the core into parts that an application can leave out is worth evaluating before 1.0.
+  '@callis/core': 58 * 1024,
   '@callis/fhir-r4': 60 * 1024,
   '@callis/fhir-r5': 60 * 1024,
   '@callis/fhir-r6': 60 * 1024,
