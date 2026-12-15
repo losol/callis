@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { Decimal, MAX_DECIMAL_DIGITS } from '../decimal/decimal.ts';
 import { fromFhirQuantity } from './fhir-quantity.ts';
@@ -11,7 +12,7 @@ import {
   quantityEquivalent,
   subtractQuantity,
 } from './operations.ts';
-import { Quantity } from './quantity.ts';
+import { Quantity, quantityTextLength } from './quantity.ts';
 import { minimalUnitSystem } from './unit-system.ts';
 
 function quantity(value: number, unit: string): Quantity {
@@ -71,6 +72,24 @@ describe('quantity time table', () => {
     expect(Object.isFrozen(value)).toBe(true);
     expect(new Quantity(Decimal.ONE).toString()).toBe("1 '1'");
     expect(quantity(1, 'Days').unit).toBe('Days');
+  });
+
+  it('knows the length of its text without building it', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: -(10n ** 30n), max: 10n ** 30n }),
+        fc.nat(40),
+        fc.oneof(
+          fc.constantFrom('1', 'mg', 'day', 'days', 'years', "a'\\\n\r\t\f"),
+          fc.string({ unit: fc.constantFrom('a', "'", '\\', '\n', '\r', '\t', '\f', '\v', '🔥') }),
+        ),
+        (coefficient, scale, unit) => {
+          const value = new Quantity(Decimal.of(coefficient, scale), unit);
+          expect(quantityTextLength(value)).toBe(value.toString().length);
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });
 

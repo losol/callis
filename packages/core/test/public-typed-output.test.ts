@@ -404,11 +404,13 @@ describe('the value classes', () => {
       [DateValue, { year: 2020, month: 13 }, 'month'],
       [DateTimeValue, { year: 2020, month: 1, day: 1, hour: 10, offsetMinutes: 99999 }, 'hour'],
       [TimeValue, { hour: 25 }, 'hour'],
+      [Decimal, 'x', 'y'],
     ] as const) {
       expect(codeOf(() => new (Class as unknown as Construct)(fields, precision))).toBe(
         'eval/invalid-argument',
       );
     }
+    expect(codeOf(() => Decimal.of(5 as never))).toBe('eval/invalid-argument');
     expect(codeOf(() => new Quantity(1 as never, 'mg'))).toBe('eval/invalid-argument');
     expect(codeOf(() => new Quantity(Decimal.ONE, 1 as never))).toBe('eval/invalid-argument');
     expect(new Quantity(Decimal.ONE, 'days').unit).toBe('day');

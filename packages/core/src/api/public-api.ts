@@ -214,8 +214,8 @@ export interface EvaluateOptions {
   readonly now?: Date | (() => Date);
   /**
    * Bounds on the work of the evaluation ({@link EvaluationLimits}): `maxRepeatItems`, 5,000 by
-   * default, and `maxCollectionSize`, 1,000,000 by default. A limit left out keeps its default;
-   * exceeding one raises `eval/limit-exceeded`.
+   * default, `maxCollectionSize`, 1,000,000 by default, and `maxStringLength`, 10,000,000 by
+   * default. A limit left out keeps its default; exceeding one raises `eval/limit-exceeded`.
    */
   readonly limits?: EvaluationLimits;
 }
@@ -536,7 +536,7 @@ const HOOK_KEYS: readonly string[] = [
 ];
 
 /** The limits of {@link EvaluationLimits}. */
-const LIMIT_KEYS: readonly string[] = ['maxRepeatItems', 'maxCollectionSize'];
+const LIMIT_KEYS: readonly string[] = ['maxRepeatItems', 'maxCollectionSize', 'maxStringLength'];
 
 /** The methods of the `ModelProvider` contract. */
 const MODEL_METHODS = [
@@ -926,9 +926,11 @@ function checkLimits(limits: EvaluationLimits | undefined): EvaluationLimits | u
   checkOptions(limits, LIMIT_KEYS, 'limits');
   const maxRepeatItems = own(limits, 'maxRepeatItems');
   const maxCollectionSize = own(limits, 'maxCollectionSize');
+  const maxStringLength = own(limits, 'maxStringLength');
   return {
     ...(maxRepeatItems === undefined ? {} : { maxRepeatItems }),
     ...(maxCollectionSize === undefined ? {} : { maxCollectionSize }),
+    ...(maxStringLength === undefined ? {} : { maxStringLength }),
   };
 }
 

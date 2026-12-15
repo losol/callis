@@ -20,9 +20,7 @@
  *
  * The fakes answer through promises, so the suites measure the asynchronous path.
  */
-import { FhirPathEvaluationError } from '../../../packages/core/src/errors/fhirpath-error.ts';
-import type { ModelProvider } from '../../../packages/core/src/model/model-provider.ts';
-import type { EvaluationHooks } from '../../../packages/core/src/runtime/hooks.ts';
+import { type EvaluationHooks, FhirPathEvaluationError, type ModelProvider } from '@callis/core';
 
 /** A base profile: the canonical URL of a resource type's StructureDefinition. */
 const BASE_PROFILE = /^http:\/\/hl7\.org\/fhir\/StructureDefinition\/([A-Z][A-Za-z0-9]*)$/;

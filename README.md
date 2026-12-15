@@ -16,7 +16,7 @@ FHIRPath is the path-based query language of HL7 FHIR. An expression such as `Pa
 
 ## Status
 
-Callis is at 0.x: published, partly implemented, and not yet 1.0. The public API evaluates synchronously, on plain JSON or with a FHIR model: paths, literals, indexing, operators and a first set of functions such as `where`, `exists` and `count`. Most of the standard function library is still to come, and calling a function that is not available raises an error instead of guessing. The [guide](docs/guide.md#current-support-and-deferred-api) lists what is supported, and the [conformance reports](https://callis.losol.no/conformance/r5) list every HL7 test that passes and fails.
+Callis is at 0.x: published, and not yet 1.0. The main branch has the operators, the standard functions and the math functions of FHIRPath N1, and the FHIR additions, on plain JSON or with a FHIR model, synchronously or asynchronously with host hooks. Every HL7 test for that part passes or is [listed with a reason](docs/spec-notes.md#phase-1-tests-that-do-not-pass), and the [conformance reports](https://callis.losol.no/conformance/r5) list every test. The trial-use additions of the specification, such as `aggregate()` and `sort()`, are the next phase; calling a function that is not available raises an error instead of guessing. The [guide](docs/guide.md#support-and-limits) lists what is supported and what is not.
 
 This page and the guide follow the main branch, which can be ahead of the latest release. The [releases](https://github.com/losol/callis/releases) list what each one contains. The scope and criteria for 1.0 are not decided yet.
 
@@ -36,7 +36,7 @@ Each version has a model package, listed [below](#packages), which the public AP
 npm install @callis/core
 ```
 
-`@callis/core` is ESM only and needs Node.js 22 or later. It is also checked in a production Vite build in Chromium. Deno, Bun and edge workers are not verified yet. The other packages are optional and take `@callis/core` as a peer dependency.
+`@callis/core` is ESM only and needs Node.js 22 or later; to `import` it, a file has to be an ES module, with `"type": "module"` in `package.json` or the extension `.mjs` or `.mts`. It is also checked in a production Vite build in Chromium. Deno, Bun and edge workers are not verified yet. The other packages are optional and take `@callis/core` as a peer dependency.
 
 ## Quick start
 
@@ -52,7 +52,35 @@ export const given: unknown[] = evaluate(patient, 'Patient.name.given');
 export const firstGiven: unknown[] = compile('name.given[0]').evaluate(patient);
 ```
 
-`given` is `['Ada', 'Mina']` and `firstGiven` is `['Ada']`. Results are always plain arrays, and a path that finds nothing gives `[]`. `compile` parses once, and its result evaluates many resources. Errors extend `FhirPathError` and throw synchronously. Decimals come out as JavaScript numbers by default; use `decimalOutput: 'string'` when the exact digits matter ([guide](docs/guide.md#exact-decimal-rendering)).
+`given` is `['Ada', 'Mina']` and `firstGiven` is `['Ada']`. Results are always plain arrays, and a path that finds nothing gives `[]`. `compile` parses once, and its result evaluates many resources. Errors extend `FhirPathError` and have a stable code. Decimals come out as JavaScript numbers by default; use `decimalOutput: 'string'` when the exact digits matter ([guide](docs/guide.md#exact-decimal-rendering)).
+
+With a FHIR model, from `@callis/fhir-r4`, `@callis/fhir-r5` or `@callis/fhir-r6`, the engine knows the elements and their types:
+
+```ts
+import { r4 } from '@callis/fhir-r4';
+
+export const fhirPatient: Readonly<Record<string, unknown>> = {
+  resourceType: 'Patient',
+  birthDate: '1974-12-25',
+  _birthDate: {
+    extension: [
+      {
+        url: 'http://hl7.org/fhir/StructureDefinition/patient-birthTime',
+        valueDateTime: '1974-12-25T14:35:45-05:00',
+      },
+    ],
+  },
+  deceasedBoolean: false,
+};
+export const deceased: unknown[] = evaluate(fhirPatient, 'Patient.deceased', { model: r4 });
+export const birthTime: unknown[] = evaluate(fhirPatient, 'Patient.birthDate.extension.value', {
+  model: r4,
+});
+```
+
+`deceased` is `[false]`: the element is `deceased[x]` in FHIR, and `deceasedBoolean` in JSON. `birthTime` is `['1974-12-25T14:35:45-05:00']`, from the extension next to the date.
+
+The guide continues with [async evaluation and hooks](docs/guide.md#async-evaluation-and-hooks), [typed results](docs/guide.md#output-modes), [static analysis](docs/guide.md#static-analysis-and-strict-mode), and [syntax trees and the compile cache](docs/guide.md#syntax-trees-and-the-compile-cache). The [examples](examples/README.md) are complete scripts to run.
 
 ## Packages
 
@@ -65,7 +93,8 @@ export const firstGiven: unknown[] = compile('name.given[0]').evaluate(patient);
 
 ## Documentation
 
-- [Guide](docs/guide.md): the public API, options, errors and exact decimals
+- [Guide](docs/guide.md): the public API, the functions, what is supported, and an index of the exports
+- [Examples](examples/README.md): plain JSON, R4, R5, the R6 draft, async hooks and typed output, as scripts to run
 - [Browser playground](https://callis.losol.no/playground/): run expressions in your browser; it executes locally and does not automatically send your input anywhere
 - [Project progress](https://callis.losol.no/progress): the project commit by commit, with conformance and roadmap
 - [Architecture](docs/architecture.md), [roadmap](docs/roadmap.md) and [decisions](docs/adr/README.md)

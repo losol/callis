@@ -25,6 +25,7 @@ import {
   classify,
   type FileStatus,
   isReviewLabel,
+  needsContent,
   REVIEW_LABELS,
   type Risk,
   reExportedModules,
@@ -99,6 +100,14 @@ function publicModules(): Set<string> {
 
 // --- Changed files on GitHub ---
 
+/**
+ * The text of a file at a pull request's head, read as data. `contents_url` names that commit.
+ * https://docs.github.com/rest/repos/contents#get-repository-content
+ */
+function fileAtHead(contentsUrl: string): string {
+  return run('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', contentsUrl]);
+}
+
 interface RestFile {
   readonly filename: string;
   readonly previous_filename?: string;
@@ -106,6 +115,7 @@ interface RestFile {
   readonly additions: number;
   readonly deletions: number;
   readonly patch?: string;
+  readonly contents_url: string;
 }
 
 interface RestPull {
@@ -126,16 +136,17 @@ function pullRequestFiles(number: string): { pull: RestPull; files: ChangedFile[
     '--slurp',
     `repos/${repository}/pulls/${number}/files?per_page=100`,
   ]) as RestFile[][];
-  const files = pages.flat().map(
-    (file): ChangedFile => ({
+  const files = pages.flat().map((file): ChangedFile => {
+    const changed: ChangedFile = {
       path: file.filename,
       ...(file.previous_filename === undefined ? {} : { previousPath: file.previous_filename }),
       status: file.status,
       additions: file.additions,
       deletions: file.deletions,
       ...(file.patch === undefined ? {} : { patch: file.patch }),
-    }),
-  );
+    };
+    return needsContent(changed) ? { ...changed, content: fileAtHead(file.contents_url) } : changed;
+  });
   const risks: Risk[] =
     files.length < pull.changed_files
       ? [
@@ -201,13 +212,18 @@ function localFiles(base: string): ChangedFile[] {
       break;
     }
     const patch = localPatch(mergeBase, previousPath === undefined ? [path] : [previousPath, path]);
-    files.push({
+    const changed: ChangedFile = {
       path,
       ...(previousPath === undefined ? {} : { previousPath }),
       status: GIT_STATUS[code.charAt(0)] ?? 'modified',
       ...(counts.get(path) ?? { additions: 0, deletions: 0 }),
       ...(patch === undefined ? {} : { patch }),
-    });
+    };
+    files.push(
+      needsContent(changed)
+        ? { ...changed, content: readFileSync(join(root, path), 'utf8') }
+        : changed,
+    );
   }
   for (const path of git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')) {
     if (path !== '') {

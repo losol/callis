@@ -889,6 +889,127 @@ describe('limits.maxCollectionSize', () => {
   });
 });
 
+// docs/architecture.md#security-and-robustness: bounded work. A String is one item however long it
+// is, so maxCollectionSize does not bound it (#238).
+describe('limits.maxStringLength', () => {
+  /**
+   * Each growth point with an expression where it builds a String of `length` UTF-16 code units
+   * from shorter ones, so a limit of `length` lets it through and one less stops it there. The
+   * test counts the result with `count()`, so only a check at the growth point itself raises.
+   */
+  const growthPoints: readonly {
+    readonly label: string;
+    readonly expression: string;
+    readonly length: number;
+    readonly input?: unknown;
+  }[] = [
+    { label: '&', expression: "'ab' & 'cd'", length: 4 },
+    { label: 'a chain of &', expression: "'a' & 'b' & 'c' & 'd'", length: 4 },
+    { label: '+', expression: "'ab' + 'cd'", length: 4 },
+    { label: '& on strings from the input', input: { a: 'ab' }, expression: 'a & a', length: 4 },
+    { label: 'replace()', expression: "'a.b'.replace('.', '---')", length: 5 },
+    { label: 'replace() with an empty pattern', expression: "'ab'.replace('', 'x')", length: 5 },
+    { label: 'replaceMatches()', expression: "'a1b'.replaceMatches('[0-9]', '--')", length: 4 },
+    {
+      label: 'a group reference in replaceMatches()',
+      expression: "'abc'.replaceMatches('^.*$', '$&$&')",
+      length: 6,
+    },
+    { label: 'upper()', expression: "'Straße'.upper()", length: 7 },
+    { label: 'lower()', expression: "'İzmir'.lower()", length: 6 },
+    { label: 'toString()', expression: "(1.50 'mg').toString()", length: 9 },
+    // 🔥 is one character and two code units; the limit counts as JavaScript's length does.
+    { label: '& on a character above U+FFFF', expression: "'🔥' & '🔥'", length: 4 },
+  ];
+
+  /** An expression of twenty steps that each multiply the String, from [#238]. */
+  const runaways: readonly (readonly [label: string, expression: string])[] = [
+    ["replace('', …)", `'x'${".replace('', 'xx')".repeat(20)}.length()`],
+    ['replace()', `'x'${".replace('x', 'xxx')".repeat(20)}.length()`],
+    ['replaceMatches()', `'x'${".replaceMatches('x+', '$&$&$&')".repeat(20)}.length()`],
+    ['repeat() with &', "'x'.repeat($this & $this).count()"],
+    ['repeat() with +', "'x'.repeat($this + $this).count()"],
+    // toString() escapes a backslash in a unit and toQuantity() reads it as it is, so each round
+    // doubles them.
+    [
+      'toQuantity() and toString()',
+      `('1 ' & '\\'' & '\\\\' & '\\'')${'.toQuantity().toString()'.repeat(40)}.length()`,
+    ],
+  ];
+
+  describe.each(MODES)('with %s', (_label, run) => {
+    it.each(growthPoints)('bounds $label', async ({ input = null, expression, length }) => {
+      const counted = `(${expression}).count()`;
+      await expect(run(input, counted, { limits: { maxStringLength: length } })).resolves.toEqual([
+        1,
+      ]);
+      const error = await errorOf(() =>
+        run(input, counted, { limits: { maxStringLength: length - 1 } }),
+      );
+      expect(error).toMatchObject({ code: 'eval/limit-exceeded', expression: counted });
+      // The growth point raised it, with the span of its parenthesized expression.
+      const span = (error as FhirPathError).span;
+      expect(counted.slice(span?.start, span?.end)).toBe(`(${expression})`);
+    });
+
+    it.each(runaways)('ends a runaway %s at the default', async (_name, expression) => {
+      expect(await codeOf(() => run(null, expression))).toBe('eval/limit-exceeded');
+    });
+
+    it('has a default of 10,000,000 code units', async () => {
+      const variables = { half: 'x'.repeat(5_000_000) };
+      await expect(run(null, '(%half & %half).length()', { variables })).resolves.toEqual([
+        10_000_000,
+      ]);
+      expect(await codeOf(() => run(null, "%half & %half & 'x'", { variables }))).toBe(
+        'eval/limit-exceeded',
+      );
+    });
+
+    it('checks before it builds, also beyond the longest string of the engine', async () => {
+      // V8 joins strings of this size without copying them, and throws a RangeError beyond 2^29.
+      const variables = { long: 'x'.repeat(2 ** 28) };
+      for (const operator of ['&', '+']) {
+        expect(await codeOf(() => run(null, `%long ${operator} %long`, { variables }))).toBe(
+          'eval/limit-exceeded',
+        );
+      }
+    });
+
+    it('counts what the evaluation builds, not input, variables, literals and parts', async () => {
+      const options = { variables: { long: 'abcdef' }, limits: { maxStringLength: 2 } };
+      for (const expression of [
+        "text = 'abcdef'",
+        "%long = 'abcdef'",
+        'text.substring(1) = %long.substring(1)',
+        'text.toString() = %long',
+        "text.matches('^a')",
+        'text.toChars().count() = 6',
+        "text.replace('bcdef', '') = 'a'",
+      ]) {
+        await expect(run({ text: 'abcdef' }, expression, options), expression).resolves.toEqual([
+          true,
+        ]);
+      }
+      expect(await codeOf(() => run({ text: 'abcdef' }, "text & ''", options))).toBe(
+        'eval/limit-exceeded',
+      );
+    });
+
+    it('bounds the matches of a regex hook too', async () => {
+      const regex = (pattern: string, flags: string): RegexMatcher => ({
+        test: (text) => new RegExp(pattern, flags).test(text),
+        matchAll: (text) => text.matchAll(new RegExp(pattern, `g${flags}`)),
+      });
+      const options = { hooks: { regex }, limits: { maxStringLength: 5 } };
+      await expect(run(null, "'aa'.replaceMatches('a', 'bb')", options)).resolves.toEqual(['bbbb']);
+      expect(await codeOf(() => run(null, "'aa'.replaceMatches('a', 'bbb')", options))).toBe(
+        'eval/limit-exceeded',
+      );
+    });
+  });
+});
+
 describe('limits.maxRepeatItems', () => {
   describe.each(MODES)('with %s', (_label, run) => {
     it('stops a projection that makes new values, at the default and a custom limit', async () => {
@@ -936,6 +1057,10 @@ describe('option validation', () => {
         { maxCollectionSize: Number.POSITIVE_INFINITY },
         { maxCollectionSize: 2 ** 53 },
         { maxCollectionSize: '10' },
+        { maxStringLength: 0 },
+        { maxStringLength: 1.5 },
+        { maxStringLength: Number.POSITIVE_INFINITY },
+        { maxStringLength: '10' },
         { maxRepeatItems: 0 },
         { maxDepth: 10 },
         { [Symbol('limit')]: 1 },
@@ -1046,7 +1171,9 @@ describe('public async and hook types', () => {
     expectTypeOf<EvaluateOptions['concurrency']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<EvaluateOptions['now']>().toEqualTypeOf<Date | (() => Date) | undefined>();
     expectTypeOf<EvaluateOptions['limits']>().toEqualTypeOf<EvaluationLimits | undefined>();
-    expectTypeOf<keyof EvaluationLimits>().toEqualTypeOf<'maxRepeatItems' | 'maxCollectionSize'>();
+    expectTypeOf<keyof EvaluationLimits>().toEqualTypeOf<
+      'maxRepeatItems' | 'maxCollectionSize' | 'maxStringLength'
+    >();
     expectTypeOf<keyof EvaluationHooks>().toEqualTypeOf<
       'resolve' | 'terminology' | 'conformsTo' | 'htmlChecks' | 'regex' | 'trace'
     >();

@@ -20,7 +20,7 @@ npm only configures a [trusted publisher](https://docs.npmjs.com/trusted-publish
 
 ## Release scope and readiness
 
-The first stable 0.1 release supports the implemented subset, not all of phase 1. [T0025](docs/tasks/T0025-public-api-release.md) supplies the small public API, [T0036](docs/tasks/T0036-playground.md) the playground and [T0037](docs/tasks/T0037-first-release-readiness.md) the release preparation. Later 0.x releases extend support and update limitations, executable examples and per-phase R4/R5 conformance. [T0038](docs/tasks/T0038-public-api-completion.md) completes the phase-1 API later. The 1.0 scope and criteria remain open.
+The first stable 0.1 release supports the implemented subset, not all of phase 1. [T0025](docs/tasks/T0025-public-api-release.md) supplies the small public API, [T0036](docs/tasks/T0036-playground.md) the playground and [T0037](docs/tasks/T0037-first-release-readiness.md) the release preparation. Later 0.x releases extend support and update limitations, executable examples and per-phase R4/R5 conformance; [docs/releases](docs/releases/README.md) lists them, with what to check before each one. [T0038](docs/tasks/T0038-public-api-completion.md) completes the phase-1 API later. The 1.0 scope and criteria remain open.
 
 Before any version PR is merged, review its actual package/version inventory, peer dependencies, pending changesets and prerelease state. All packages the workflow would publish must meet their documented support, license and smoke-test requirements; publishing generated model data does not claim model-aware evaluation is ready. If an included package is unready, resolve the staging decision with the owner first. The existing workflow is not a selective core-only release gate. Do not delete changesets to exclude packages.
 
@@ -117,12 +117,12 @@ gh api -X POST repos/losol/callis/environments/npm/deployment-branch-policies -f
 
 This covers 0.1.0 and every release after it.
 
-1. **Review the version PR** like any other. Every bumped `package.json` has the version you expect: 0.1.0 for a package's first release (or `0.1.0-next.N` in prerelease mode), never 0.0.1 (the placeholder's), and never 1.0.0 before 1.0 (CI and the Release workflow fail on it too, through `pnpm check:changesets`). Every `CHANGELOG.md` entry reads well for users.
+1. **Review the version PR** like any other. Every bumped `package.json` has the version you expect: 0.1.0 for a package's first release (or `0.1.0-next.N` in prerelease mode), never 0.0.1 (the placeholder's), and never 1.0.0 before 1.0 (CI and the Release workflow fail on it too, through `pnpm check:changesets`). Every `CHANGELOG.md` entry reads well for users. The documentation describes the release: go through the [checklist](docs/releases/README.md#before-a-release).
 2. **Check that every package it bumps has a working trusted publisher on npm.** For a package's first release from the workflow, which is 0.1.0 for the first packages, create one now. A new trusted publisher expires if no publish succeeds within two days. On npmjs.com, open the package settings, then *Trusted publisher*, then *GitHub Actions*:
    - organization or user `losol`, repository `callis`, workflow `release.yml`, environment `npm`
    - **allow direct `npm publish`**. Trusted publishers created after 2026-09-03 only allow `npm stage publish` by default, and Changesets publishes directly.
    - If you created a trusted publisher earlier, check that it is still valid. One that has not published within two days of its creation has expired and cannot be used or edited. Delete it and create it again.
-3. **Mark the PR ready for review, then close and reopen it,** so that CI and the PR-title check run. The workflow's token starts no workflows by itself. Merge the PR once both pass. If `main` gets a push in the meantime, the workflow updates the PR and turns it back into a draft: start this step again.
+3. **Mark the PR ready for review, then close and reopen it,** so that CI and the PR-title check run. The workflow's token starts no workflows by itself. Merge the PR once both pass. If `main` gets a push in the meantime, the workflow updates the PR and turns it back into a draft: start this step again. Do not merge while a Release run for `main` is queued or running: the PR may not have the latest changesets yet, and then merging it publishes nothing ([below](#when-something-goes-wrong)).
 4. **The Release run on `main`** publishes every bumped package with provenance, tags it (for example `@callis/core@0.1.0`) and creates a GitHub release. Check the run in *Actions*.
 5. **Check the result:**
 
@@ -136,7 +136,7 @@ This covers 0.1.0 and every release after it.
    node --input-type=module -e "import * as callis from '@callis/core'; console.log(Object.keys(callis))"
    ```
 
-   The npm page shows the README and a provenance badge.
+   The npm page shows the README and a provenance badge. Use the released version in place of 0.1.0. Then add the release to the [list of releases](docs/releases/README.md#published-releases), in a `docs` PR.
 6. **After a package's first publish from the workflow,** set npm package settings → *Publishing access* → *Require two-factor authentication and disallow tokens*.
 
 ## 4. A new public package
@@ -170,4 +170,5 @@ npm view @callis/core@0.1.0-next.0 dist.attestations    # names a SLSA provenanc
 - **Pause releases** with `gh workflow disable release.yml`, and resume them with `gh workflow enable release.yml`. While the workflow is disabled, the version PR is not updated and nothing is published.
 - **A publish fails with an authentication error** (E401, E403, E404 or ENEEDAUTH). Check the trusted publisher: it may be missing, expired, stage-only, or have a field that does not match. The workflow name is case-sensitive. Fix it on npm, then re-run the failed job, or run `gh workflow run release.yml --ref main`.
 - **The Release run fails at *Check versions*.** `main` has a pending `major` changeset for a package below 1.0.0, a public package at 1.0.0 or above, or a changeset that Changesets cannot read or that names an unknown package; the job log names the file. Nothing was changed or published. Fix it in a PR, for example by changing a `major` changeset to `minor`. If a version PR with 1.0.0 was merged, first revert its commit in that PR, which brings its changesets back. Every run on `main` stops until the fix is merged.
+- **The version PR was merged, but nothing was published.** A changeset was still pending on `main`, usually from a PR merged just before the version PR, which the workflow had not added to it yet. The run then opens a new version PR instead of publishing, and succeeds. This happened to `@callis/core` 0.4.0: [#242](https://github.com/losol/callis/pull/242) was merged 30 seconds before version PR [#240](https://github.com/losol/callis/pull/240). Nothing is lost: the next version PR has the pending changes, and its release contains the skipped version's changes too, under their own changelog heading. The skipped version number stays unused. To avoid it, see [step 3](#3-every-release); [#258](https://github.com/losol/callis/issues/258) proposes a check.
 - **A version that is already on npm is skipped, not failed.** `changeset publish` only publishes versions that npm does not have yet, so such a run still succeeds. After every release, check that `npm view <package> dist-tags` shows the new version ([3](#3-every-release), step 5). npm never accepts the same version twice, even after an unpublish: add a changeset that bumps past it. This is also how to fix a bad release.

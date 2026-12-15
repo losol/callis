@@ -1,34 +1,43 @@
 /**
- * The adapter that `pnpm conformance` and `pnpm test:conformance` use: the engine's internal
- * `compile()`/`evaluate()` (T0008) with the generated FHIR model of each suite file and the
- * lossless JSON parser (T0018), and with static analysis of every expression against the type of
- * its input (T0024), as the HL7 Java runner checks every test. T0038 switches it to the public
- * API. See `tools/conformance/README.md` for the contract.
+ * The adapter that `pnpm conformance` and `pnpm test:conformance` use: the public API of
+ * `@callis/core` ([T0038e](../../../docs/tasks/T0038e-public-conformance-adapter.md)), so the
+ * reports measure what a host gets. Each suite file is evaluated with the generated model of its
+ * FHIR version, the full UCUM unit system of `@callis/ucum`, the fake host hooks of
+ * `fake-hooks.ts` (T0021), inputs from the lossless `parseJson()` and typed output, with static
+ * analysis of every expression against the type of its input (T0024), as the HL7 Java runner
+ * checks every test. See `tools/conformance/README.md` for the contract.
  *
- * This is the only file of the runner that imports the engine. It imports engine sources directly,
- * because the internal API is not part of the published package. It evaluates with the full UCUM
- * unit system of `@callis/ucum` and the `@callis/fhir-r4` and `@callis/fhir-r5` providers, also
- * from source, as T0006 requires of the runner, and with the fake host hooks of `fake-hooks.ts`
- * (T0021), so the hook-backed functions are measured too.
+ * It imports `@callis/core` by its name, which the runner resolves to core's source
+ * (`core-source.ts`), so only what the package exports is in reach. The one exception is
+ * `compileUnchecked()`, for the tests with `skipStaticCheck="true"`
+ * ([#217](https://github.com/losol/callis/issues/217)): the public API always runs static analysis.
  */
-import { type CompileOptions, compile } from '../../../packages/core/src/api/compile.ts';
 import {
+  analyze,
+  type CompileOptions,
+  compile,
+  DateTimeValue,
+  DateValue,
+  Decimal,
+  type ErrorCode,
+  type EvaluationHooks,
+  type ExpressionNode,
+  evaluateAsync,
   FhirPathEvaluationError,
+  type FhirPathNode,
   FhirPathSemanticError,
   FhirPathSyntaxError,
-} from '../../../packages/core/src/errors/fhirpath-error.ts';
-import { createRegistry } from '../../../packages/core/src/functions/registry.ts';
-import { parseJson } from '../../../packages/core/src/model/lossless-json.ts';
-import { ModelNode } from '../../../packages/core/src/model/model-node.ts';
-import type { ModelProvider } from '../../../packages/core/src/model/model-provider.ts';
-import type { ExpressionNode } from '../../../packages/core/src/parser/ast.ts';
-import { parse } from '../../../packages/core/src/parser/parser.ts';
-import { childNodes } from '../../../packages/core/src/parser/syntax-tree.ts';
-import type { Item } from '../../../packages/core/src/runtime/collection.ts';
-import type { EvaluationHooks } from '../../../packages/core/src/runtime/hooks.ts';
-import { toSystemValue } from '../../../packages/core/src/runtime/node-value.ts';
-import { systemTypeOf } from '../../../packages/core/src/runtime/type-target.ts';
-import { Quantity } from '../../../packages/core/src/values/quantity/quantity.ts';
+  type FhirPathValue,
+  type FunctionCallNode,
+  isFhirPathNode,
+  type ModelProvider,
+  parse,
+  parseJson,
+  Quantity,
+  type SystemTypeName,
+  TimeValue,
+} from '@callis/core';
+import { compileUnchecked } from '../../../packages/core/src/api/compile.ts';
 import { r4 } from '../../../packages/fhir-r4/src/index.ts';
 import { r5 } from '../../../packages/fhir-r5/src/index.ts';
 import { ucum } from '../../../packages/ucum/src/index.ts';
@@ -74,19 +83,65 @@ const PLANNED_FUNCTIONS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Environment variables that later tasks define, as name patterns, with the task. An
- * `eval/undefined-variable` error for one of them is "not implemented"; once the task defines the
- * variable, the error no longer happens.
+ * Environment variables that later tasks define, with the task. An `eval/undefined-variable` error
+ * for one of them is "not implemented".
  */
-const PLANNED_VARIABLES: readonly { readonly pattern: RegExp; readonly task: string }[] = [
-  { pattern: /^(?:terminologies|server|factory)$/, task: 'T0032' },
-];
+const PLANNED_VARIABLES: Readonly<Record<string, string>> = tasks(
+  'T0032',
+  'terminologies server factory',
+);
+
+/**
+ * The functions of the terminology service
+ * ([R5 §2.1.9.3](https://hl7.org/fhir/R5/fhirpath.html#txapi)), which are only called on
+ * `%terminologies`. They are planned with that variable and not by name alone: a call of the same
+ * name on anything else, or of another name on the variable, is an unknown function
+ * ([#134](https://github.com/losol/callis/issues/134)).
+ */
+const TERMINOLOGY_FUNCTIONS: ReadonlySet<string> = new Set([
+  'expand',
+  'lookup',
+  'validateVS',
+  'validateCS',
+  'subsumes',
+  'translate',
+]);
 
 function tasks(task: string, names: string): Record<string, string> {
   return Object.fromEntries(names.split(' ').map((name) => [name, task]));
 }
 
-const REGISTRY = createRegistry();
+/**
+ * The planned names that the engine does not have yet, with their task: those for which the
+ * public `analyze()` reports `code` on an expression that uses the name. A name leaves the map
+ * once its task adds it, without a change here.
+ */
+function missing(
+  planned: Readonly<Record<string, string>>,
+  expressionFor: (name: string) => string,
+  code: ErrorCode,
+): ReadonlyMap<string, string> {
+  return new Map(
+    Object.entries(planned).filter(([name]) =>
+      // An empty `knownVariables` makes analysis report every variable the engine does not define.
+      analyze(expressionFor(name), { knownVariables: [] }).diagnostics.some(
+        (diagnostic) => diagnostic.code === code,
+      ),
+    ),
+  );
+}
+
+const MISSING_FUNCTIONS = missing(
+  PLANNED_FUNCTIONS,
+  (name) => `${name}()`,
+  'semantic/unknown-function',
+);
+
+const MISSING_VARIABLES = missing(
+  PLANNED_VARIABLES,
+  (name) => `%${name}`,
+  'semantic/undefined-variable',
+);
 
 /** The generated model of each suite file ([ADR-0008](../../../docs/adr/0008-model-provider.md)). */
 const MODELS: Readonly<Record<SuiteId, ModelProvider>> = { r4, r5 };
@@ -132,7 +187,7 @@ export function expressionOptionsFor(
   if (options.contextTypes.length > 0) {
     inputType = options.contextTypes;
   } else if (hasContext) {
-    inputType = focus instanceof ModelNode ? focus.type?.name : undefined;
+    inputType = isFhirPathNode(focus) ? focus.type?.name : undefined;
   } else if (typeof focus === 'object' && focus !== null && !Array.isArray(focus)) {
     inputType = model.getRootType(focus)?.name;
   }
@@ -152,11 +207,20 @@ function checkImplemented(expression: string): void {
     if (node.kind !== 'FunctionCall') {
       continue;
     }
-    // Own properties only: `constructor()` is an unknown function, not a planned one.
-    if (Object.hasOwn(PLANNED_FUNCTIONS, node.name) && REGISTRY.get(node.name) === undefined) {
-      throw new NotImplementedError(`${node.name}() comes with ${PLANNED_FUNCTIONS[node.name]}`);
+    const task = MISSING_FUNCTIONS.get(node.name) ?? missingServiceTask(node);
+    if (task !== undefined) {
+      throw new NotImplementedError(`${node.name}() comes with ${task}`);
     }
   }
+}
+
+/** The task of a terminology service call, while `%terminologies` is not defined. */
+function missingServiceTask(call: FunctionCallNode): string | undefined {
+  return call.target?.kind === 'Variable' &&
+    call.target.name === 'terminologies' &&
+    TERMINOLOGY_FUNCTIONS.has(call.name)
+    ? MISSING_VARIABLES.get('terminologies')
+    : undefined;
 }
 
 /**
@@ -174,26 +238,52 @@ function nodesOf(expression: string): ExpressionNode[] {
   const pending = [root];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     nodes.push(node);
-    pending.push(...childNodes(node));
+    // A syntax tree is plain data, so its sub-expressions are the property values, or the items of
+    // the `args`, that are nodes themselves.
+    pending.push(...Object.values(node).flat().filter(isExpressionNode));
   }
   return nodes;
 }
 
+/** Whether a property value of a syntax tree node is a sub-expression, not a span, name or type. */
+function isExpressionNode(value: unknown): value is ExpressionNode {
+  return (
+    typeof value === 'object' && value !== null && 'kind' in value && value.kind !== 'TypeSpecifier'
+  );
+}
+
+/**
+ * Evaluates an expression of a test to typed values. The public `compile()` always runs static
+ * analysis, so a test with `skipStaticCheck="true"` needs the internal `compileUnchecked()`, which
+ * leaves every check to the evaluation.
+ */
+async function evaluateTyped(
+  input: unknown,
+  expression: string,
+  compileOptions: CompileOptions,
+  options: EvaluationOptions,
+): Promise<readonly unknown[]> {
+  const evaluateOptions = { output: 'typed', hooks: HOOKS[options.fhirVersion] } as const;
+  return options.skipStaticCheck
+    ? compileUnchecked(expression, compileOptions).evaluateAsync(input, evaluateOptions)
+    : evaluateAsync(input, compile(expression, compileOptions), evaluateOptions);
+}
+
 export const engineAdapter: EvaluatorAdapter = {
-  name: '@callis/core (internal API)',
+  name: '@callis/core (public API)',
   // The converted inputs keep the precision of decimals (T0023); so does the evaluation.
   parseInput: parseJson,
   async evaluate(input, expression, options): Promise<readonly unknown[]> {
     checkImplemented(expression);
-    const compileOptions = compileOptionsFor(options);
-    const hooks = HOOKS[options.fhirVersion];
     let focus = input;
     if (options.context !== undefined) {
       checkImplemented(options.context);
-      const selected = await compile(options.context, compileOptions).evaluateAsync(input, {
-        output: 'typed',
-        hooks,
-      });
+      const selected = await evaluateTyped(
+        input,
+        options.context,
+        compileOptionsFor(options),
+        options,
+      );
       if (selected.length !== 1) {
         throw new Error(`the context ${options.context} selected ${selected.length} items, not 1`);
       }
@@ -201,13 +291,11 @@ export const engineAdapter: EvaluatorAdapter = {
       // resources of the whole input (docs/tasks/T0020-fhir-functions.md).
       focus = selected[0];
     }
-    return compile(
-      expression,
-      expressionOptionsFor(options, focus, options.context !== undefined),
-    ).evaluateAsync(focus, { output: 'typed', hooks });
+    const compileOptions = expressionOptionsFor(options, focus, options.context !== undefined);
+    return evaluateTyped(focus, expression, compileOptions, options);
   },
   describeValue(value: unknown): ResultItem {
-    return describeItem(value as Item);
+    return describeItem(value as FhirPathValue);
   },
   classifyError(error: unknown): ClassifiedError {
     const message = error instanceof Error ? error.message : String(error);
@@ -230,9 +318,9 @@ export const engineAdapter: EvaluatorAdapter = {
 };
 
 /**
- * Whether the error is for an undefined variable that a later task defines, such as `%resource`.
+ * Whether the error is for an undefined variable that a later task defines, such as `%server`.
  * The variable is the node of the parsed expression with the error's span, so its name is
- * decoded (`` %`\u0072esource` ``) and grouping (`(%resource)`) does not matter.
+ * decoded (`` %`\u0073erver` ``) and grouping (`(%server)`) does not matter.
  */
 function isPlannedVariable(error: FhirPathEvaluationError): boolean {
   const { span, expression } = error;
@@ -244,7 +332,7 @@ function isPlannedVariable(error: FhirPathEvaluationError): boolean {
       node.kind === 'Variable' &&
       node.span.start === span.start &&
       node.span.end === span.end &&
-      PLANNED_VARIABLES.some(({ pattern }) => pattern.test(node.name)),
+      MISSING_VARIABLES.has(node.name),
   );
 }
 
@@ -253,29 +341,41 @@ function isPlannedVariable(error: FhirPathEvaluationError): boolean {
  * its System value as text when it has one. An untyped node, from data the model does not know,
  * is described by the System type of its JSON value; an object has no type the suite names.
  */
-function describeItem(item: Item): ResultItem {
-  if (item instanceof ModelNode) {
-    const value = toSystemValue(item);
-    if (item.type !== undefined) {
-      const type = `${item.type.namespace}.${item.type.name}`;
-      return value === undefined || value === item ? { type } : { ...describeValue(value), type };
-    }
-    if (value === undefined) {
-      return { type: 'System.Any' };
-    }
-    return value === item ? { type: 'Object' } : describeValue(value);
+function describeItem(item: FhirPathValue): ResultItem {
+  if (!isFhirPathNode(item)) {
+    return describeSystemValue(item);
   }
-  return describeValue(item);
+  // A resource or complex value is its own System value: only its type is compared.
+  const value = item.systemValue();
+  const described =
+    value === undefined || isFhirPathNode(value) ? undefined : describeSystemValue(value);
+  if (item.type !== undefined) {
+    return { ...described, type: `${item.type.namespace}.${item.type.name}` };
+  }
+  return described ?? { type: value === undefined ? 'System.Any' : 'Object' };
 }
 
-function describeValue(value: Item): ResultItem {
-  const type = systemTypeOf(value);
-  if (type === undefined) {
+function describeSystemValue(value: Exclude<FhirPathValue, FhirPathNode>): ResultItem {
+  const name = systemTypeName(value);
+  if (name === undefined) {
     return { type: 'Object' };
   }
-  const name = `System.${type.name}`;
-  if (value instanceof Quantity) {
-    return { type: name, value: value.value.toString(), unit: value.unit };
-  }
-  return { type: name, value: String(value) };
+  const type = `System.${name}`;
+  return value instanceof Quantity
+    ? { type, value: value.value.toString(), unit: value.unit }
+    : { type, value: String(value) };
+}
+
+/** The System type of a typed value; undefined for a kind that a later version adds. */
+function systemTypeName(value: Exclude<FhirPathValue, FhirPathNode>): SystemTypeName | undefined {
+  if (typeof value === 'boolean') return 'Boolean';
+  if (typeof value === 'string') return 'String';
+  if (typeof value === 'number') return 'Integer';
+  if (typeof value === 'bigint') return 'Long';
+  if (value instanceof Decimal) return 'Decimal';
+  if (value instanceof DateValue) return 'Date';
+  if (value instanceof DateTimeValue) return 'DateTime';
+  if (value instanceof TimeValue) return 'Time';
+  if (value instanceof Quantity) return 'Quantity';
+  return undefined;
 }

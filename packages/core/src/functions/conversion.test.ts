@@ -1,5 +1,5 @@
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { customThenable, hostFunction, testRegistry } from '../../test/support/test-functions.ts';
 import { evaluateAsync, evaluate as evaluateInternal } from '../api/compile.ts';
 import { evaluate } from '../index.ts';
@@ -7,7 +7,7 @@ import type { Collection, Item } from '../runtime/collection.ts';
 import { DateValue } from '../values/datetime/date.ts';
 import { DateTimeValue } from '../values/datetime/datetime.ts';
 import { TimeValue } from '../values/datetime/time.ts';
-import { Decimal } from '../values/decimal/decimal.ts';
+import { Decimal, MAX_DECIMAL_DIGITS } from '../values/decimal/decimal.ts';
 import { Quantity } from '../values/quantity/quantity.ts';
 import { CONVERSION_FUNCTIONS } from './conversion.ts';
 import { createRegistry } from './registry.ts';
@@ -596,6 +596,63 @@ describe('toString and convertsToString', () => {
     expect(evaluate(patient, 'name[0].toString()')).toEqual([]);
     expect(evaluate(patient, 'name[0].convertsToString()')).toEqual([false]);
     expect(evaluate(patient, 'Patient.toString()')).toEqual([]);
+  });
+
+  // docs/architecture.md#security-and-robustness: bounded work.
+  it.each([
+    ['true', 4],
+    ['-12', 3],
+    ['1.50', 4],
+    ['@2014-12-14', 10],
+    ['@2014-01-25T14:30+00:00', 17],
+    ['@T11:45', 5],
+    ["1.50 'mg'", 9],
+    ['4 days', 5],
+  ])('toString() of %s is bounded by limits.maxStringLength', (source, length) => {
+    const within = { limits: { maxStringLength: length } };
+    const beyond = { limits: { maxStringLength: length - 1 } };
+    expect(evaluate(null, `(${source}).toString().length()`, within)).toEqual([length]);
+    expect(() => evaluate(null, `(${source}).toString()`, beyond)).toThrow(
+      expect.objectContaining({ code: 'eval/limit-exceeded' }),
+    );
+    // It only says whether the value converts, and builds no text.
+    expect(evaluate(null, `(${source}).convertsToString()`, beyond)).toEqual([true]);
+  });
+
+  it('measures the text of a Quantity before it builds it, and passes a String through', () => {
+    // Escaping doubles the unit: 8 of these characters become 16, with `1 '` and `'` around them.
+    const toText = vi.spyOn(Quantity.prototype, 'toString');
+    try {
+      const variables = { q: new Quantity(Decimal.ONE, '\\'.repeat(8)) };
+      expect(() =>
+        evaluate(null, '%q.toString()', { variables, limits: { maxStringLength: 19 } }),
+      ).toThrow(expect.objectContaining({ code: 'eval/limit-exceeded' }));
+      expect(toText).not.toHaveBeenCalled();
+      expect(
+        evaluate(null, '%q.toString().length()', { variables, limits: { maxStringLength: 20 } }),
+      ).toEqual([20]);
+    } finally {
+      toText.mockRestore();
+    }
+    // The longest Decimal text there is, around the length from which a Quantity is not measured.
+    const variables = {
+      d: Decimal.of(-1n, MAX_DECIMAL_DIGITS),
+      q: new Quantity(Decimal.of(-1n, MAX_DECIMAL_DIGITS), 'mg'),
+    };
+    for (const [name, length] of [
+      ['d', 10_003],
+      ['q', 10_008],
+    ] as const) {
+      const text = `%${name}.toString().length()`;
+      expect(evaluate(null, text, { variables, limits: { maxStringLength: length } })).toEqual([
+        length,
+      ]);
+      expect(() =>
+        evaluate(null, text, { variables, limits: { maxStringLength: length - 1 } }),
+      ).toThrow(expect.objectContaining({ code: 'eval/limit-exceeded' }));
+    }
+    const limits = { maxStringLength: 2 };
+    expect(evaluate({ text: 'abc' }, 'text.toString()', { limits })).toEqual(['abc']);
   });
 });
 

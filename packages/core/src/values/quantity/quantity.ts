@@ -47,3 +47,24 @@ export class Quantity {
     return `${this.value.toString()} ${unit}`;
   }
 }
+
+/** The characters that `Quantity.toString()` escapes in a quoted unit, each with a backslash. */
+const ESCAPED: ReadonlySet<string> = new Set("\\'\r\n\t\f");
+
+/**
+ * The length of `quantity.toString()` in UTF-16 code units, without building its unit. A unit can be
+ * as long as any String, since `toQuantity()` takes it from one, and escaping can double it.
+ */
+export function quantityTextLength(quantity: Quantity): number {
+  const { unit, value } = quantity;
+  let length = value.toString().length + 1 + unit.length;
+  if (!CALENDAR_UNITS.some((calendar) => calendar === unit)) {
+    length += 2;
+    for (const character of unit) {
+      if (ESCAPED.has(character)) {
+        length++;
+      }
+    }
+  }
+  return length;
+}

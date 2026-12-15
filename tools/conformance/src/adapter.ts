@@ -1,10 +1,10 @@
 /**
  * The interface between the conformance runner and an evaluator.
  *
- * The runner never imports `@callis/core`. It calls an {@link EvaluatorAdapter}, so the engine can
- * be plugged in without changing the runner: today the stub in `stub-adapter.ts`, from T0008 the
- * engine's internal `compile()`/`evaluate()`, and from T0025 the public API. Which adapter the CLI
- * and the Vitest project use is decided in `engine-adapter.ts`.
+ * The runner never evaluates with `@callis/core` itself. It calls an {@link EvaluatorAdapter}, so
+ * an engine can be plugged in without changing the runner: `engine-adapter.ts`, which the CLI and
+ * the Vitest project use, evaluates with the public API of `@callis/core`, and `stub-adapter.ts`
+ * with nothing, for the runner's own tests.
  */
 import type { SuiteId } from './suite.ts';
 
@@ -106,7 +106,7 @@ export type MaybePromise<T> = T | PromiseLike<T>;
  * - Adapters must be stateless between calls: tests run in any order, and inputs are shared.
  */
 export interface EvaluatorAdapter {
-  /** Shown in reports, for example `stub` or `@callis/core (internal API)`. */
+  /** Shown in reports, for example `stub` or `@callis/core (public API)`. */
   readonly name: string;
   /**
    * Parses the text of a JSON input file. Optional; the default is `JSON.parse`. An engine that

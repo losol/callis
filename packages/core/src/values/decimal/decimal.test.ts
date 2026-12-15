@@ -112,6 +112,59 @@ describe('Decimal.of', () => {
   );
 });
 
+// Decimal is public, so JavaScript code reaches the constructor and the factories without the types.
+describe('a Decimal made by JavaScript code', () => {
+  const Construct = Decimal as unknown as new (...args: unknown[]) => Decimal;
+
+  it.each<[string, readonly unknown[]]>([
+    ['strings', ['x', 'y']],
+    ['valid parts', [1n, 0]],
+    ['another token', [1n, 0, Symbol('Decimal.create')]],
+    ['no arguments', []],
+  ])('cannot come from the private constructor with %s', (_name, args) => {
+    expectInvalidArgument(() => new Construct(...args));
+  });
+
+  it('cannot come from a subclass', () => {
+    class Forged extends Construct {}
+    expectInvalidArgument(() => new Forged(1n, 0));
+  });
+
+  it.each([5, '5', true, null, undefined, Object(5n)])(
+    'cannot have the coefficient %s, which is not a bigint',
+    (coefficient) => {
+      expectInvalidArgument(() => Decimal.of(coefficient as bigint));
+    },
+  );
+
+  it('comes from every factory and operation', () => {
+    const value = d('-7.25');
+    const made: readonly (readonly [Decimal | undefined, string])[] = [
+      [Decimal.ZERO, '0'],
+      [Decimal.ONE, '1'],
+      [Decimal.of(254n, 2), '2.54'],
+      [Decimal.fromNumber(1e21), '1000000000000000000000'],
+      [Decimal.fromInteger(3), '3'],
+      [value.add(Decimal.ONE), '-6.25'],
+      [value.subtract(Decimal.ONE), '-8.25'],
+      [value.multiply(value), '52.5625'],
+      [value.divide(Decimal.of(2n)), '-3.625'],
+      [value.div(Decimal.of(2n)), '-3'],
+      [value.mod(Decimal.of(2n)), '-1.25'],
+      [value.negate(), '7.25'],
+      [value.abs(), '7.25'],
+      [value.round(1), '-7.3'],
+      [value.truncate(), '-7'],
+      [value.floor(), '-8'],
+      [value.negate().ceiling(), '8'],
+    ];
+    for (const [result, text] of made) {
+      expect(result).toBeInstanceOf(Decimal);
+      expect(show(result)).toBe(text);
+    }
+  });
+});
+
 describe('Decimal.fromNumber', () => {
   it.each([
     [0.1, '0.1'],
