@@ -27,6 +27,8 @@ interface Fixture {
   readonly pull?: object;
   readonly files?: readonly object[];
   readonly labels?: readonly object[];
+  /** File text by `contents_url`, as the raw media type returns it. */
+  readonly contents?: Readonly<Record<string, string>>;
 }
 
 interface Call {
@@ -48,18 +50,21 @@ import {readFileSync, appendFileSync} from 'node:fs';
 const data = JSON.parse(readFileSync(${JSON.stringify(dataFile)}, 'utf8'));
 const args = process.argv.slice(2);
 const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
-const path = args.find(arg => arg.startsWith('repos/'));
+const path = args.find(arg => arg.startsWith('repos/') || arg.startsWith('https://'));
 const input = readFileSync(0, 'utf8');
 const body = input === '' ? undefined : JSON.parse(input);
 appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({method, path, body}) + String.fromCharCode(10));
 let result;
-if (method === 'GET' && path === 'repos/losol/callis/pulls/7') result = data.pull;
+let text;
+const raw = args.includes('Accept: application/vnd.github.raw+json');
+if (method === 'GET' && raw && data.contents?.[path] !== undefined) text = data.contents[path];
+else if (method === 'GET' && path === 'repos/losol/callis/pulls/7') result = data.pull;
 else if (method === 'GET' && path === 'repos/losol/callis/pulls/7/files?per_page=100') result = [data.files];
 else if (method === 'GET' && path === 'repos/losol/callis/labels?per_page=100') result = [data.labels];
 else if (method === 'POST' && path === 'repos/losol/callis/issues/7/labels') result = [];
 else if (method === 'POST' && path === 'repos/losol/callis/labels') result = body;
 else throw new Error('Unexpected mocked gh request: ' + JSON.stringify({args, body}));
-console.log(JSON.stringify(result));
+process.stdout.write(text ?? JSON.stringify(result));
 `,
     { mode: 0o755 },
   );
@@ -162,6 +167,22 @@ describe('labelling a pull request', () => {
     ]);
   });
 
+  it.each([
+    ['a copy of an entry that stays', 'testB\ntestA\ntestC\n', 'Labels: area:tooling\n'],
+    ['an entry', 'testA\ntestC\n', 'Labels: area:tooling, risk:high\n'],
+  ])('reads a baseline file at the head to see that it drops %s', (_name, content, labels) => {
+    const path = 'tools/conformance/baseline/r4.txt';
+    const url = `https://api.github.com/repos/losol/callis/contents/${encodeURIComponent(path)}?ref=abc`;
+    const result = run(['--pr', '7'], {
+      pull: { changed_files: 1, labels: [] },
+      files: [{ ...file(path, '@@ -10,3 +10,2 @@\n testA\n-testB\n testC'), contents_url: url }],
+      contents: { [url]: content },
+    });
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(labels);
+    expect(result.calls.map((call) => call.path)).toContain(url);
+  });
+
   it('prints file names as JSON, so a name cannot start a workflow command', () => {
     const result = run(['--pr', '7'], {
       pull: { ...pull, changed_files: 1 },
@@ -256,6 +277,25 @@ describe('classifying a local branch', () => {
     expect(result.output).toContain('Tier: core, with a second reviewer from the other vendor');
     expect(result.output).toContain('Labels: area:core, area:docs, risk:high');
     expect(result.calls).toEqual([]);
+  });
+
+  it('compares the entries of a baseline file, not its lines', () => {
+    const cwd = temporary();
+    const path = 'tools/conformance/baseline/r4.txt';
+    const entries = 'testA\ntestB\ntestC\ntestD\ntestE\ntestF\ntestG\ntestH\n';
+    git(cwd, 'init', '--quiet');
+    // A union merge left testB twice, far enough apart that one diff hunk does not show both.
+    write(cwd, path, `${entries}testB\n`);
+    git(cwd, 'add', '.');
+    git(cwd, 'commit', '--quiet', '-m', 'base');
+
+    write(cwd, path, entries);
+    const deduplicated = run(['--base', 'HEAD'], {}, cwd);
+    expect(deduplicated.output).toContain('Labels: area:tooling\n');
+
+    write(cwd, path, entries.replace('testH\n', ''));
+    const lowered = run(['--base', 'HEAD'], {}, cwd);
+    expect(lowered.output).toContain(`"${path}": lowers the conformance baseline`);
   });
 
   it('refuses --apply without a pull request or --setup', () => {

@@ -318,7 +318,7 @@ Implemented in `packages/core/src/functions/existence.ts` ([T0011](tasks/T0011-f
   - An undetermined pair never hides an equal one: `1.combine(1).combine(@2020).combine(@2020-01).isDistinct()` is `false`. `isDistinct()` is never empty, and `distinct()` is empty only for empty input.
   - `distinct()` keeps the last of equal items, at its position, and returns the input items themselves, so object identity and model types survive. With no repeats it returns the input.
   - This is the rule of `|`, `intersect()`, `exclude()`, `subsetOf()` and `supersetOf()` ([below](#intersect-and-exclude-with-undetermined-equality)) and of [`repeat()`](#repeat), for which an undetermined comparison is not equality either.
-- **Code:** `laterRepeats()` in `packages/core/src/functions/existence.ts`; the exceptions in `tools/conformance/src/exceptions.ts`.
+- **Code:** `withoutLaterRepeats()` in `packages/core/src/functions/existence.ts` and `EqualityIndex` in `packages/core/src/runtime/equality-index.ts`; the exceptions in `tools/conformance/src/exceptions.ts`.
 
 ## Filtering and projection
 
@@ -333,7 +333,7 @@ Implemented in `packages/core/src/functions/filtering.ts` ([T0012](tasks/T0012-f
   - An item is new unless `=` is true for an item of the result, or it is the same input node as one: the same object, or the same element of the input reached again (`Patient.active.repeat(%resource.active)`). Undetermined comparisons, such as `@2020` and `@2020-01`, are new, as for `|`, and equal items in different JSON objects are added once. `=` on an element that holds only extensions is empty, so without the node check `Patient.active.repeat($this)` on such an element would add it again and again until the limit; with it, the element is found once. Two such elements are still two items, also when they share one JSON object.
   - The projection is evaluated for one item at a time, with the item as its focus and `$this`. `$index` is not set, so it stays that of the call, as for `iif()` (empty at the top level).
   - The cancellation signal of [T0021](tasks/T0021-hooks-async.md#sync-and-async) is checked before each item is projected, so an abort during a long walk raises `eval/aborted`, also when every projection answers synchronously.
-  - One `repeat()` call produces at most `limits.maxRepeatItems` items, 5,000 by default; one more raises `eval/limit-exceeded`. A projection that navigates data ends on its own, but one that makes new values, such as `'x'.repeat($this & 'x')`, never would. Each new item is compared with every item already found, so deduplicating thousands of complex items already takes seconds ([#190](https://github.com/losol/callis/issues/190)); a higher default would let a runaway projection run longer without helping real data. The `limits` evaluation option changes it ([T0038b](tasks/T0038b-public-async-hooks-limits.md)). When `limits.maxCollectionSize` is lower, it bounds the result of `repeat()` too.
+  - One `repeat()` call produces at most `limits.maxRepeatItems` items, 5,000 by default; one more raises `eval/limit-exceeded`. A projection that navigates data ends on its own, but one that makes new values, such as `'x'.repeat($this & 'x')`, never would. Each new item is compared with every item already found, so deduplicating thousands of complex items already takes seconds ([#267](https://github.com/losol/callis/issues/267)); a higher default would let a runaway projection run longer without helping real data. The `limits` evaluation option changes it ([T0038b](tasks/T0038b-public-async-hooks-limits.md)). When `limits.maxCollectionSize` is lower, it bounds the result of `repeat()` too.
 - **Code:** `repeatProjection()` in `packages/core/src/functions/filtering.ts`; `isSameNode()` in `packages/core/src/runtime/node-value.ts`; `DEFAULT_LIMITS` in `packages/core/src/api/compile.ts`.
 
 ## Subsetting and combining
@@ -352,7 +352,7 @@ Implemented in `packages/core/src/functions/subsetting.ts` and `combining.ts` ([
 - **Spec:** [N1 §5.3.8](https://hl7.org/fhirpath/N1/#intersectother-collection-collection) and [§5.3.9](https://hl7.org/fhirpath/N1/#excludeother-collection-collection) take "the elements that are in both collections" and "that are not in the other collection". [N1 §6.1.1](https://hl7.org/fhirpath/N1/#equals) lets `=` be empty, for example for date/times of different precision, and [`union()`](https://hl7.org/fhirpath/N1/#unionother-collection) says it uses `=` "to determine equality". None of them says what an empty comparison means for membership.
 - **Tests:** `testIntersect1`–`4` and `testExclude1`–`4`; none compares values whose equality is undetermined.
 - **Decision:** an item is in the other collection only when `=` is `true` for one of its items. An undetermined comparison does not establish equality, as in the `|` operator ([T0010](tasks/T0010-operators.md)): `@2020-01.intersect(@2020)` is empty, `@2020-01.exclude(@2020)` keeps `@2020-01`, and `@2020-01.union(@2020)` has both items. `intersect()` and `exclude()` compare with the same kernel as `|`, `in` and `contains`, so they inherit the [model-less date convenience](#model-less-date-convenience) and the rule that typed nodes of different model types are never equal.
-- **Code:** `includesEqual()` in `packages/core/src/functions/subsetting.ts`.
+- **Code:** `EqualityIndex` in `packages/core/src/runtime/equality-index.ts`, which finds equal items without comparing every pair.
 
 ### The order and the items of `intersect()`, `union()` and `combine()`
 
@@ -498,6 +498,24 @@ Implemented in `packages/core/src/values/datetime/` ([T0005](tasks/T0005-date-ti
 ## Conformance suite
 
 How the conformance runner ([T0022](tasks/T0022-conformance-runner.md), [`tools/conformance`](../tools/conformance/README.md)) reads the attributes of the [HL7 test suite](https://github.com/FHIR/fhir-test-cases/tree/master/r5/fhirpath). The test schema is vendored as `tools/conformance/fixtures/r5/testSchema.xsd`.
+
+### Phase-1 tests that do not pass
+
+- **Spec:** phase 1 is the normative content of N1, its math functions and the FHIR additions, read as 3.0.0 clarifies them ([ADR-0001](adr/0001-spec-baseline.md)).
+- **Tests:** every phase-1 test of the R4 and R5 suites passes except the ones below. All but `htmlTest01` are skipped as exceptions (`tools/conformance/src/exceptions.ts`): the suite expects something else than the rule Callis follows. `htmlTest01` runs and fails.
+
+  | Tests | Suites | Why |
+  | --- | --- | --- |
+  | `testLessThan29`, `testGreaterThan29`, `testLessOrEqual28` | R4, R5 | 3.0.0 lets calendar years and months be ordered after conversion; the suite expects empty ([entry](#ordering-calendar-years-and-months)). |
+  | `testEquality23`, `testNEquality17` | R4, R5 | A value without a timezone offset is UTC; the suite expects empty ([entry](#a-value-without-a-timezone-offset-is-utc)). |
+  | `testFHIRPathAsFunction11`, `testFHIRPathAsFunction16` | R4, R5 | `code` derives from `string`, so `as(string)` and `ofType(string)` keep a code; the suite expects empty ([entry](#fhir-primitives-in-is-as-and-oftype)). |
+  | `testType22` | R4, R5 | `System.Patient` does not resolve, which is an error; the suite expects false ([entry](#unresolved-type-specifiers-are-execution-errors)). |
+  | `testPolymorphismIsA3` | R4, R5 | 3.0.0 makes `is` on empty input false; the suite expects empty, as N1 says ([entry](#is-on-empty-input-is-false)). |
+  | `testPlusDate19` | R4 | The R4 copy ignores the fraction of `0.1 's'`; Callis follows the R5 copy and 3.0.0 ([entry](#fractions-in-datetime-arithmetic)). |
+  | `testDistinct29`, `testDistinct36` | R5 | 3.0.0 counts items whose equality is undetermined as distinct; the suite expects empty ([entry](#distinct-and-isdistinct)). |
+  | `htmlTest01` | R5 | Its expression uses the reserved word `div` as a name without backticks, which the grammar does not allow ([entry](#reserved-div-in-an-html-fixture), [#90](https://github.com/losol/callis/issues/90)). |
+
+- **Decision:** a phase-1 test may only fail or be skipped when it is in this table. The reports for [R4](https://callis.losol.no/conformance/r4) and [R5](https://callis.losol.no/conformance/r5) show the result of every test on the main branch. Their *STU* tests fail until the phase-2 task they name is done, and their *Unsupported* tests are out of scope ([modes](#modes)). There is no R6 suite ([FHIR versions](roadmap.md#fhir-versions)).
 
 ### Semantic errors found during evaluation
 

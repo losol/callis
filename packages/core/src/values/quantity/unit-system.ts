@@ -49,6 +49,8 @@ export interface UnitProduct {
  * Every intermediate uses bounded Decimal kernels; intermediate overflow also gives undefined.
  * Affine units must be rejected by algebra when a ratio calculation would be invalid.
  * Calendar division is unsupported except division by the dimensionless unit '1'.
+ * Whether two units can be related must not depend on the values, overflow aside: the set
+ * operations, such as `distinct()`, ask it once for two units, with the value 1.
  * Consumers must not inspect provider-specific parsed metadata. New capabilities should be
  * optional; a provider implementing these four methods remains valid.
  * @see https://hl7.org/fhirpath/STU3/#quantity

@@ -142,6 +142,17 @@ function spanLength(precision: TimeValue['precision']): number {
   }
 }
 
+/**
+ * Where the span of a value starts, in milliseconds: from midnight for a Time, and otherwise in UTC
+ * since 1970-01-01. Values that {@link temporalEquals} calls equal have the same start, but not the
+ * other way round: `@2020` and `@2020-01-01` start together.
+ *
+ * @param defaultOffsetMinutes Offset, in minutes east of UTC, for values without one.
+ */
+export function temporalStart(value: TemporalValue, defaultOffsetMinutes: number): number {
+  return value instanceof TimeValue ? timeStart(value) : dateTimeStart(value, defaultOffsetMinutes);
+}
+
 function timeStart(value: TimeValue): number {
   return (
     value.hour * MS_PER_HOUR +

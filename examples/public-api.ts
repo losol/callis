@@ -1,5 +1,5 @@
 /**
- * Executable quick start, shared by the README and guide; imported by public-docs.test.ts. Each
+ * Every TypeScript snippet of the READMEs and the guide, executed by public-docs.test.ts. Each
  * documented snippet imports only the names it uses; this file has one import line per package
  * with all of them, because Biome merges imports from one module.
  */
@@ -24,7 +24,9 @@ import {
   TimeValue,
 } from '@callis/core';
 import { r4 } from '@callis/fhir-r4';
+import { r5 } from '@callis/fhir-r5';
 import { r6 } from '@callis/fhir-r6';
+import { ucum } from '@callis/ucum';
 
 export const patient: Readonly<{
   resourceType: string;
@@ -77,6 +79,13 @@ export const parsedDecimal: unknown[] = evaluate(null, "'1.50'.toDecimal()", {
   decimalOutput: 'string',
 });
 export const inHours: unknown[] = evaluate(null, "'4 days'.toQuantity('h').toString()");
+export const rounded: unknown[] = evaluate(null, '12.3456.round(2) | 2.power(10) | (-7).abs()');
+export const roundedDose: unknown[] = evaluate(null, "(2.375 'mg').round(1)", {
+  decimalOutput: 'string',
+});
+export const sameMass: unknown[] = evaluate(null, "1 'kg' = 1000 'g'", { units: ucum });
+export const unrelatedUnits: unknown[] = evaluate(null, "1 'kg' = 1000 'g'");
+export const twoWeeks: unknown[] = evaluate(null, '2 weeks = 14 days');
 export const exactDecimal: unknown[] = evaluate(null, '9007199254740993.1200', {
   decimalOutput: 'string',
 });
@@ -162,6 +171,7 @@ export const weight: Readonly<Record<string, unknown>> = {
   resourceType: 'Observation',
   valueQuantity: { value: 185, unit: 'lbs', system: 'http://unitsofmeasure.org', code: '[lb_av]' },
 };
+export const weightUnit: unknown[] = evaluate(weight, 'Observation.value.unit', { model: r4 });
 export const suffixedUnit: unknown[] = evaluate(weight, 'Observation.valueQuantity.unit', {
   model: r4,
   lenient: { choiceSuffix: true },
@@ -183,6 +193,11 @@ export const startExtension: unknown[] = evaluate(validity, 'start.extension.url
   model: r4,
   inputType: 'Period',
 });
+export const triggeredBy: string[][] = [r4, r5, r6].map((model) =>
+  analyze('triggeredBy.type', { model, inputType: 'Observation' }).diagnostics.map(
+    ({ code }) => code,
+  ),
+);
 export const directory: Readonly<Record<string, unknown>> = {
   'Organization/o1': { resourceType: 'Organization', id: 'o1', name: 'Acme' },
 };
@@ -315,7 +330,7 @@ export const handMade: CompiledExpression = compile({
 
 export const cache: CompileCache = createCompileCache({ maxSize: 500 });
 export const cachedGiven: unknown[] = evaluate(patient, 'name.given', { cache });
-export const cachedAgain: unknown[] = evaluate(questionnaire, 'name.given', { cache });
+export const cachedAgain: unknown[] = evaluate(referring, 'name.given', { cache });
 
 /** Keep non-expression errors distinguishable from FHIRPath diagnostics. */
 export function expressionError(): string {

@@ -14,6 +14,7 @@ import {
   type ChangedFile,
   classify,
   matchesGlob,
+  needsContent,
   REVIEW_LABELS,
   RISK_LABEL,
   reExportedModules,
@@ -398,6 +399,61 @@ describe('risk', () => {
         lowered,
         `${r5}: lowers the conformance baseline`,
       ]);
+    });
+
+    // `merge=union` can leave an entry twice, and the runner reads a file as a set
+    // (tools/conformance/README.md, "Baseline and CI").
+    it('accepts a dropped copy of an entry that the file still holds', () => {
+      const patch = '@@ -10,3 +10,2 @@\n testA\n-testB\n testC';
+      // The other copy is far from the change, so the patch does not show it.
+      const content = 'testB\r\ntestA\ntestC\n';
+      expect(removedBaselineEntries(patch, content)).toEqual([]);
+      expect(reasons([{ ...modified(path, patch), content }])).toEqual([]);
+      // Without the file the patch cannot show the other copy, so it counts as removed.
+      expect(reasons([modified(path, patch)])).toEqual([lowered]);
+    });
+
+    it('flags an entry that is gone from the file, however many copies it had', () => {
+      const patch = '@@ -10,4 +10,2 @@\n testA\n-testB\n-testB\n testC';
+      const content = 'testA\ntestC\n';
+      expect(removedBaselineEntries(patch, content)).toEqual(['testB']);
+      expect(reasons([{ ...modified(path, patch), content }])).toEqual([lowered]);
+    });
+
+    it('flags an ID that moves to r5 when both files are read', () => {
+      const leaves = modified(path, '@@ -10,3 +10,2 @@\n testA\n-testX\n testB');
+      const joins = modified(
+        'tools/conformance/baseline/r5.txt',
+        '@@ -500,2 +500,3 @@\n testC\n+testX\n testD',
+      );
+      expect(
+        reasons([
+          { ...leaves, content: 'testA\ntestB\n' },
+          { ...joins, content: 'testC\ntestX\ntestD\n' },
+        ]),
+      ).toEqual([lowered]);
+    });
+
+    it('flags a renamed baseline file, which takes its entries with it', () => {
+      const renamed = {
+        ...modified('tools/conformance/baseline/old.txt', undefined, {
+          additions: 0,
+          deletions: 0,
+        }),
+        status: 'renamed' as const,
+        previousPath: path,
+      };
+      expect(reasons([renamed])).toEqual([
+        'tools/conformance/baseline/old.txt: lowers the conformance baseline',
+      ]);
+    });
+
+    it('asks for the content only of a baseline file that loses lines', () => {
+      const patch = '@@ -1,2 +1 @@\n-testA\n testB';
+      expect(needsContent(modified(path, patch))).toBe(true);
+      expect(needsContent(modified(path, '@@ -1 +1,2 @@\n testA\n+testB'))).toBe(false);
+      expect(needsContent(modified('README.md', patch))).toBe(false);
+      expect(needsContent({ ...modified(path, patch), status: 'removed' })).toBe(false);
     });
   });
 

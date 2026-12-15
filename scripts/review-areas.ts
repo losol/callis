@@ -314,6 +314,8 @@ export interface ChangedFile {
    * diffs; the rules then fall back to the line counts.
    */
   readonly patch?: string;
+  /** The file after the change, read only where the patch cannot decide ({@link needsContent}). */
+  readonly content?: string;
 }
 
 /** Why a change raises `risk:high`. */
@@ -382,17 +384,47 @@ function countTestCases(lines: readonly string[]): number {
 }
 
 /**
- * Baseline entries that a patch removes and does not add back. A baseline file holds one suite,
- * one test ID per line, so a baseline entry is a suite (the file) and the ID (the line), as
- * `checkRatchet()` compares them. Sorting the file again removes and adds the same lines, so an
- * entry that comes back anywhere in the file counts as kept. An ID that leaves `r4.txt` and joins
- * `r5.txt` is removed from `r4.txt`, because each file is judged on its own.
+ * Baseline entries that a change removes from one suite. A baseline file holds one suite, one test
+ * ID per line, and the runner reads it as a set, so this compares the suite's sets of IDs before and
+ * after: an entry is gone when the patch removes its line and the file no longer holds the ID.
+ * `merge=union` can repeat a line, so dropping a copy removes nothing, and neither does sorting the
+ * file again. An ID that leaves `r4.txt` and joins `r5.txt` is removed from `r4.txt`, because each
+ * file is judged on its own.
+ *
+ * @param content The file after the change. A patch shows only the lines near a change, so without
+ * the file only an entry that the patch adds back counts as kept, which errs on the strict side.
  */
-export function removedBaselineEntries(patch: string): string[] {
+export function removedBaselineEntries(patch: string, content?: string): string[] {
   const entry = (line: string) => line.replace(/\r$/, '');
   const { added, removed } = patchLines(patch);
-  const kept = new Set(added.map(entry));
-  return removed.map(entry).filter((line) => line !== '' && !kept.has(line));
+  const kept = new Set((content?.split('\n') ?? added).map(entry));
+  return [...new Set(removed.map(entry))].filter((line) => line !== '' && !kept.has(line));
+}
+
+/**
+ * Whether {@link classify} needs a file's {@link ChangedFile.content}: a baseline file from which the
+ * patch removes lines, because another copy of a removed entry may be outside the patch.
+ */
+export function needsContent(file: ChangedFile): boolean {
+  return (
+    file.status !== 'removed' &&
+    file.status !== 'renamed' &&
+    file.patch !== undefined &&
+    matchesAny(file.path, BASELINE_FILES) &&
+    removedBaselineEntries(file.patch).length > 0
+  );
+}
+
+/** Whether a change to a baseline file takes entries out of its suite. */
+function lowersBaseline(file: ChangedFile): boolean {
+  // A deleted or renamed file takes its suite's entries with it.
+  if (file.status === 'removed' || file.status === 'renamed') {
+    return true;
+  }
+  if (file.patch === undefined) {
+    return file.deletions > 0;
+  }
+  return removedBaselineEntries(file.patch, file.content).length > 0;
 }
 
 /** Why a change to test code removes or weakens tests, if it does. */
@@ -486,15 +518,8 @@ function fileRisks(file: ChangedFile, publicModules: ReadonlySet<string>): Risk[
   } else if (paths.some((path) => publicModules.has(path))) {
     add('public API: a module that a package entry point re-exports');
   }
-  if (touches(BASELINE_FILES)) {
-    const removed = file.patch === undefined ? [] : removedBaselineEntries(file.patch);
-    if (
-      file.status === 'removed' ||
-      removed.length > 0 ||
-      (file.patch === undefined && file.deletions > 0)
-    ) {
-      add('lowers the conformance baseline');
-    }
+  if (touches(BASELINE_FILES) && lowersBaseline(file)) {
+    add('lowers the conformance baseline');
   }
   if (paths.includes(EXCEPTIONS_FILE)) {
     add('conformance exceptions: they skip suite tests');

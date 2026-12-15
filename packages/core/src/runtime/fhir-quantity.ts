@@ -107,7 +107,7 @@ export function fhirQuantityCompare(pair: FhirQuantityPair): -1 | 0 | 1 | undefi
 }
 
 /** The JSON object of a node typed as a FHIR Quantity or a specialization of it. */
-function fhirQuantityJson(item: Item): JsonObject | undefined {
+export function fhirQuantityJson(item: Item): JsonObject | undefined {
   if (!(item instanceof ModelNode) || item.systemType !== 'Quantity') {
     return undefined;
   }
@@ -137,7 +137,7 @@ function ownString(json: JsonObject, key: string): string | undefined {
 }
 
 /** The `value` element as a Decimal; undefined when it is missing or not a number. */
-function decimalOf(json: JsonObject): Decimal | undefined {
+export function decimalOf(json: JsonObject): Decimal | undefined {
   if (!Object.hasOwn(json, 'value')) {
     return undefined;
   }
