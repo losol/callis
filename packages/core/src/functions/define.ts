@@ -211,11 +211,11 @@ export function arityOf(definition: FunctionDefinition): Arity {
  */
 export function paramAt(definition: FunctionDefinition, index: number): ParamSpec | undefined {
   const { params } = definition;
-  const last = params.at(-1);
-  if (index >= params.length && last?.variadic === true) {
-    return last;
+  if (index < params.length) {
+    return params[index];
   }
-  return params[index];
+  const last = params[params.length - 1];
+  return last?.variadic === true ? last : undefined;
 }
 
 /**

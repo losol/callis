@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { FhirPathEvaluationError } from '../errors/fhirpath-error.ts';
 import {
+  adopt,
   adoptResult,
   andThen,
+  defer,
   isThenable,
+  type MaybePromise,
   mapConcurrent,
   mapSequential,
   requireSync,
+  runSteps,
+  settle as settlePostponed,
 } from './maybe-promise.ts';
 
 // https://github.com/losol/callis/blob/main/docs/adr/0004-sync-core-async-path.md
@@ -311,5 +316,136 @@ describe('the sync guard', () => {
     // Vitest fails the run on an unhandled rejection; give it a chance to surface.
     await Promise.resolve();
     await Promise.resolve();
+  });
+});
+
+// Deep expressions postpone their levels instead of exhausting the call stack (#244).
+describe('postponed work', () => {
+  it('runs nothing before it is settled, and then gives the result', () => {
+    let runs = 0;
+    const postponed = andThen(
+      defer(() => {
+        runs++;
+        return 1;
+      }, false),
+      (value) => value + 1,
+    );
+    expect(isThenable(postponed)).toBe(true);
+    expect(runs).toBe(0);
+    expect(settlePostponed(postponed)).toBe(2);
+    expect(runs).toBe(1);
+  });
+
+  it('is a native promise in async mode', async () => {
+    const postponed = defer(() => 1, true);
+    expect(postponed).toBeInstanceOf(Promise);
+    await expect(andThen(postponed, (value) => value + 1)).resolves.toBe(2);
+  });
+
+  it('settles a value or a promise as it is', () => {
+    const promise = Promise.resolve(1);
+    expect(settlePostponed(1)).toBe(1);
+    expect(settlePostponed(promise)).toBe(promise);
+  });
+
+  it('throws the error of the work, and skips the steps that wait for its result', () => {
+    const error = new Error('failed');
+    let skipped = true;
+    const postponed = andThen(
+      defer(() => {
+        throw error;
+      }, false),
+      () => {
+        skipped = false;
+        return 1;
+      },
+    );
+    expect(() => settlePostponed(postponed)).toThrow(error);
+    expect(skipped).toBe(true);
+  });
+
+  it('passes an error to the next handler, which can recover or fail again', () => {
+    const failing = (): PromiseLike<number> => {
+      const postponed = defer<number>(() => {
+        throw new Error('first');
+      }, false);
+      if (!isThenable(postponed)) {
+        throw new Error('Expected postponed work');
+      }
+      return postponed;
+    };
+    expect(settlePostponed(adopt(failing()).then(undefined, () => 2))).toBe(2);
+    const again = adopt(failing()).then(undefined, () => {
+      throw new Error('second');
+    });
+    expect(() => settlePostponed(again)).toThrow('second');
+  });
+
+  it.each([false, true])('settles work nested 100,000 deep (async: %s)', async (isAsync) => {
+    const count = (depth: number): MaybePromise<number> =>
+      depth === 0
+        ? 0
+        : andThen(
+            defer(() => count(depth - 1), isAsync),
+            (value) => value + 1,
+          );
+    const result = settlePostponed(count(100_000));
+    expect(isAsync ? await result : result).toBe(100_000);
+  });
+
+  it('lets a sync map wait for each postponed result before the next call', () => {
+    const calls: number[] = [];
+    const result = mapSequential([1, 2, 3], (item) =>
+      defer(() => {
+        calls.push(item);
+        return item * 10;
+      }, false),
+    );
+    expect(calls).toEqual([]);
+    expect(settlePostponed(result)).toEqual([10, 20, 30]);
+    expect(calls).toEqual([1, 2, 3]);
+  });
+
+  it('passes through the sync guard, which only refuses a host thenable', () => {
+    const postponed = defer(() => 1, false);
+    expect(adoptResult(postponed, false)).toBe(postponed);
+  });
+});
+
+describe('runSteps', () => {
+  function* doubled(
+    values: readonly MaybePromise<number>[],
+  ): Generator<MaybePromise<number>, number[], number> {
+    const results: number[] = [];
+    for (const value of values) {
+      results.push((yield value) * 2);
+    }
+    return results;
+  }
+
+  it('stays synchronous while every step is', () => {
+    expect(runSteps(doubled([1, 2]))).toEqual([2, 4]);
+  });
+
+  it('waits for a promise, and then for the rest', async () => {
+    const result = runSteps(doubled([1, Promise.resolve(2), 3, Promise.resolve(4)]));
+    expect(result).toBeInstanceOf(Promise);
+    await expect(result).resolves.toEqual([2, 4, 6, 8]);
+  });
+
+  it('waits for postponed work in sync mode without a promise', () => {
+    const result = runSteps(doubled([1, defer(() => 2, false), 3, defer(() => 4, false)]));
+    expect(result).not.toBeInstanceOf(Promise);
+    expect(settlePostponed(result)).toEqual([2, 4, 6, 8]);
+  });
+
+  it('fails with the error of a step', async () => {
+    const error = new Error('failed');
+    const failing = () =>
+      defer(() => {
+        throw error;
+      }, false);
+    expect(() => settlePostponed(runSteps(doubled([1, failing()])))).toThrow(error);
+    await expect(runSteps(doubled([1, Promise.reject(error)]))).rejects.toThrow(error);
   });
 });

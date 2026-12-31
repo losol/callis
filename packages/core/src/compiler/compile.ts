@@ -28,7 +28,14 @@ import { type Collection, EMPTY, fromBoolean, type Item } from '../runtime/colle
 import type { EvalContext, Evaluator, Frame } from '../runtime/context.ts';
 import { asBoolean, asInteger } from '../runtime/item-conversion.ts';
 import { and, implies, or, type TruthValue, xor } from '../runtime/logic.ts';
-import { adoptResult, andThen, isThenable } from '../runtime/maybe-promise.ts';
+import {
+  adopt,
+  adoptResult,
+  andThen,
+  defer,
+  isThenable,
+  settle,
+} from '../runtime/maybe-promise.ts';
 import { navigateMember, navigateRoot } from '../runtime/navigation.ts';
 import { toSystemValue } from '../runtime/node-value.ts';
 import { BINARY_OPERATIONS, type BinaryOperation } from '../runtime/operators.ts';
@@ -71,14 +78,67 @@ export interface CompileContext {
  */
 export function compileExpression(node: ExpressionNode, context: CompileContext): Evaluator {
   checkNesting(node, context.expression);
-  return compileNode(node, { ...context, lines: new LineTable(context.expression) });
+  const postponed: (() => void)[] = [];
+  const root = compileNode(node, {
+    ...context,
+    lines: new LineTable(context.expression),
+    level: 0,
+    postponed,
+  });
+  if (postponed.length === 0) {
+    return root;
+  }
+  // A postponed part may postpone parts of its own; the loop reaches those too.
+  for (const compilePart of postponed) {
+    compilePart();
+  }
+  return (ctx, focus, frame) => settle(root(ctx, focus, frame));
 }
+
+/**
+ * The levels of a tree that are compiled and evaluated on the JavaScript stack before the levels
+ * below are postponed with {@link defer}, counting an argument of a function as
+ * {@link ARGUMENT_LEVELS}. An operator, a member or an indexer takes less than 0.6 kB of stack and
+ * an argument, which passes through the function, up to 2 kB, so compiling and evaluating a tree
+ * within the nesting limit takes about 0.6 MB of stack at most, as parsing it does, of the 1 MB or
+ * so that browsers and Node.js give. A chain of operators is never postponed, and real expressions
+ * are far shallower.
+ */
+const MAX_STACK_LEVELS = 1_000;
+const ARGUMENT_LEVELS = 5;
 
 interface CompilerState extends CompileContext {
   readonly lines: LineTable;
+  /** How many levels of the tree are being compiled on the JavaScript stack, by their weight. */
+  level: number;
+  /** Compiles the parts that {@link postpone} left out, in order. */
+  readonly postponed: (() => void)[];
 }
 
-function compileNode(node: ExpressionNode, cc: CompilerState): Evaluator {
+function compileNode(node: ExpressionNode, cc: CompilerState, levels = 1): Evaluator {
+  if (cc.level + levels > MAX_STACK_LEVELS) {
+    return postpone(node, cc);
+  }
+  cc.level += levels;
+  const evaluator = compileLevel(node, cc);
+  cc.level -= levels;
+  return evaluator;
+}
+
+/**
+ * A part of the tree beyond {@link MAX_STACK_LEVELS}: compiled after the part above it, and
+ * evaluated with {@link defer}, so that neither takes more stack than that many levels.
+ */
+function postpone(node: ExpressionNode, cc: CompilerState): Evaluator {
+  // Replaced before the expression is evaluated.
+  let evaluate: Evaluator = () => EMPTY;
+  cc.postponed.push(() => {
+    evaluate = compileNode(node, cc);
+  });
+  return (ctx, focus, frame) => defer(() => evaluate(ctx, focus, frame), ctx.isAsync);
+}
+
+function compileLevel(node: ExpressionNode, cc: CompilerState): Evaluator {
   switch (node.kind) {
     case 'Literal':
       return compileConstant(literalConstant(node), cc);
@@ -183,9 +243,9 @@ function compileFunctionCall(node: FunctionCallNode, cc: CompilerState): Evaluat
     const kind = paramAt(definition, index)?.kind ?? 'value';
     switch (kind) {
       case 'value':
-        return { kind, evaluate: compileNode(arg, cc) };
+        return { kind, evaluate: compileNode(arg, cc, ARGUMENT_LEVELS) };
       case 'lambda':
-        return { kind, evaluate: compileNode(arg, cc) };
+        return { kind, evaluate: compileNode(arg, cc, ARGUMENT_LEVELS) };
       case 'type':
         return {
           kind,
@@ -418,7 +478,7 @@ function located(span: SourceSpan, expression: string, evaluator: Evaluator): Ev
     } catch (error) {
       return locate(error);
     }
-    return isThenable(result) ? Promise.resolve(result).then(undefined, locate) : result;
+    return isThenable(result) ? adopt(result).then(undefined, locate) : result;
   };
 }
 

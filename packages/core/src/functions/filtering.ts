@@ -8,7 +8,13 @@ import { type Collection, EMPTY, flatten, type Item } from '../runtime/collectio
 import type { EvalContext } from '../runtime/context.ts';
 import { itemEquals } from '../runtime/equality.ts';
 import { checkCollectionSize, sizeCounter } from '../runtime/limits.ts';
-import { andThen, isThenable, type MaybePromise, mapSequential } from '../runtime/maybe-promise.ts';
+import {
+  andThen,
+  isThenable,
+  type MaybePromise,
+  mapSequential,
+  runSteps,
+} from '../runtime/maybe-promise.ts';
 import { isSameNode } from '../runtime/node-value.ts';
 import { assertResolved, matchesTypeTarget } from '../runtime/type-target.ts';
 import { matchesCriteria } from './criteria.ts';
@@ -137,7 +143,7 @@ function repeatProjection(
     next++;
     const projected = projection.forInput([item]);
     if (isThenable(projected)) {
-      return finishRepeat(ctx, projection, queue, result, projected, next);
+      return runSteps(finishRepeat(ctx, projection, queue, result, projected, next));
     }
     addNewItems(ctx, queue, result, projected);
   }
@@ -145,20 +151,20 @@ function repeatProjection(
 }
 
 /** Continue only after the pending projection; never start a later item early. */
-async function finishRepeat(
+function* finishRepeat(
   ctx: EvalContext,
   projection: LambdaArg,
   queue: Item[],
   result: Item[],
-  pending: PromiseLike<Collection>,
+  pending: MaybePromise<Collection>,
   start: number,
-): Promise<Collection> {
-  addNewItems(ctx, queue, result, await pending);
+): Generator<MaybePromise<Collection>, Collection, Collection> {
+  addNewItems(ctx, queue, result, yield pending);
   for (let next = start; next < queue.length; next++) {
     throwIfAborted(ctx.signal);
     const item = queue[next];
     if (item !== undefined) {
-      addNewItems(ctx, queue, result, await projection.forInput([item]));
+      addNewItems(ctx, queue, result, yield projection.forInput([item]));
     }
   }
   return result.length === 0 ? EMPTY : result;
