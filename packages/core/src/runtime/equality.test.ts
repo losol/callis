@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { decimal, literal } from '../../test/support/literals.ts';
 import { stubModel } from '../../test/support/stub-model.ts';
 import { stubUnitSystem } from '../../test/support/stub-unit-system.ts';
+import { FhirPathError } from '../errors/fhirpath-error.ts';
 import { ModelNode } from '../model/model-node.ts';
 import { Decimal } from '../values/decimal/decimal.ts';
 import { minimalUnitSystem } from '../values/quantity/unit-system.ts';
@@ -12,7 +13,10 @@ import {
   equals,
   equivalent,
   itemEquals,
+  itemEquivalence,
   itemEquivalent,
+  MAX_ARRAY_NESTING,
+  MAX_COMPARISON_DEPTH,
   type ModelEquivalence,
 } from './equality.ts';
 import { navigateMember, toInputCollection } from './navigation.ts';
@@ -585,6 +589,116 @@ describe('equality and equivalence', () => {
     });
   });
 
+  // #236: the comparison of nested values keeps its own stack, so their depth cannot exhaust the
+  // call stack, and a depth limit ends the one of two object graphs with a cycle.
+  describe('nested values of any depth', () => {
+    it.each([
+      ['single values', (inner: unknown) => ({ next: inner })],
+      ['repeating values', (inner: unknown) => ({ next: [{ other: 1 }, inner] })],
+    ])('compares %s down to the depth limit', (_label, wrap) => {
+      const nested = (levels: number, leaf: unknown): ModelNode => {
+        let value: unknown = { leaf };
+        for (let level = 1; level < levels; level++) value = wrap(value);
+        return node(value);
+      };
+      const deepest = nested(MAX_COMPARISON_DEPTH, 'x');
+      expectEquality(deepest, nested(MAX_COMPARISON_DEPTH, 'x'), true, true);
+      expectEquality(deepest, nested(MAX_COMPARISON_DEPTH, 'X'), false, true);
+      // Not ~, whose search for a pairing takes time exponential in the depth when a list differs.
+      expect(itemEquals(deepest, nested(MAX_COMPARISON_DEPTH, 'y'), ctx)).toBe(false);
+      const [a, b] = [0, 0].map(() => nested(MAX_COMPARISON_DEPTH + 1, 'x'));
+      if (a === undefined || b === undefined) throw new Error('no values');
+      expectLimitExceeded(a, b);
+      // The level of the compared items does not depend on how many there are.
+      expect(equivalent([1, deepest], [nested(MAX_COMPARISON_DEPTH, 'x'), 1], ctx)).toBe(true);
+      expect(codeOf(() => equivalent([1, a], [b, 1], ctx))).toBe('eval/limit-exceeded');
+    });
+
+    it('raises eval/limit-exceeded for two object graphs with a cycle', () => {
+      const cyclic = (): ModelNode => {
+        const value: Record<string, unknown> = { id: 'x' };
+        value.self = value;
+        value.list = [value, value];
+        return node(value);
+      };
+      expectLimitExceeded(cyclic(), cyclic());
+      const same = cyclic();
+      expectEquality(same, node(same.value), true, true);
+    });
+
+    it('finds a primitive child that differs before it follows a cycle', () => {
+      const cyclic = (id: string): ModelNode => {
+        const value: Record<string, unknown> = {};
+        value.self = value;
+        value.id = id;
+        return node(value);
+      };
+      expectEquality(cyclic('x'), cyclic('y'), false, false);
+    });
+
+    it('flattens arrays in arrays, and raises eval/limit-exceeded for one that holds itself', () => {
+      const nested = (levels: number, leaf: unknown): ModelNode => {
+        let value = leaf;
+        for (let level = 0; level < levels; level++) value = [value];
+        return node({ list: value });
+      };
+      const deepest = nested(MAX_ARRAY_NESTING + 1, 'x');
+      expectEquality(deepest, node({ list: 'x' }), true, true);
+      expectLimitExceeded(nested(MAX_ARRAY_NESTING + 2, 'x'), node({ list: 'x' }));
+      const list: unknown[] = [];
+      list.push(list);
+      expectLimitExceeded(node({ list }), node({ list: 'x' }));
+    });
+
+    it('lets one nested pair that differs outweigh undetermined ones, wherever it is', () => {
+      const typed: EquivalenceContext = { ...ctx, model: stubModel };
+      const observation = (start: string, code: string): Item => {
+        const [item] = toInputCollection(
+          {
+            resourceType: 'Observation',
+            effectivePeriod: { start },
+            code: { coding: [{ code: 'a' }, { code }] },
+          },
+          'o',
+          stubModel,
+        );
+        if (item === undefined) throw new Error('no observation');
+        return item;
+      };
+      expectEquality(
+        observation('2016', 'b'),
+        observation('2016-03', 'b'),
+        undefined,
+        false,
+        typed,
+      );
+      expectEquality(observation('2016', 'b'), observation('2016-03', 'c'), false, false, typed);
+      expectEquality(observation('2016', 'b'), observation('2016', 'b'), true, true, typed);
+    });
+
+    it('agrees with a recursive comparison of JSON values', () => {
+      const { json } = fc.letrec<{ json: unknown }>((tie) => ({
+        json: fc.oneof(
+          { maxDepth: 4, withCrossShrink: true },
+          fc.constantFrom<unknown>(1, 2, 'a', 'A', 'b', true, null),
+          fc.array(tie('json'), { maxLength: 3 }),
+          fc.dictionary(fc.constantFrom('x', 'y', 'z'), tie('json'), { maxKeys: 3 }),
+        ),
+      }));
+      fc.assert(
+        fc.property(json, json, (a, b) => {
+          const left = node({ value: a });
+          const right = node({ value: b });
+          expect(itemEquals(left, right, ctx)).toBe(recursiveMatch([left.value], [right.value]));
+          expect(itemEquivalent(left, right, ctx)).toBe(
+            recursiveMatch([left.value], [right.value], true),
+          );
+        }),
+        { numRuns: 1000 },
+      );
+    });
+  });
+
   // FHIR's rules use this hook (T0020): https://hl7.org/fhir/R5/fhirpath.html#changes
   describe('model-specific equivalence', () => {
     const codingEquivalence: ModelEquivalence = (left, right) => {
@@ -625,6 +739,29 @@ describe('equality and equivalence', () => {
       hook.mockClear();
       expect(itemEquals(a, b, context)).toBe(false);
       expect(hook).not.toHaveBeenCalled();
+    });
+
+    // #236: a rule yields the comparisons of nested values instead of recursing into them.
+    it('runs the steps of a rule that compares nested values', () => {
+      const bothInner: ModelEquivalence = function* (left, right, context) {
+        for (const name of ['first', 'second']) {
+          const [a] = navigateMember([left], name, { ...context, lenientChoiceSuffix: false });
+          const [b] = navigateMember([right], name, { ...context, lenientChoiceSuffix: false });
+          if (a === undefined || b === undefined) return a === b;
+          const step = itemEquivalence(a, b, context);
+          if (!(typeof step === 'boolean' ? step : yield step)) return false;
+        }
+        return true;
+      };
+      const context: EquivalenceContext = { ...ctx, modelEquivalence: bothInner };
+      const value = (first: unknown, second: unknown) => node({ first, second, ignored: {} });
+      const leaf = (text: string) => ({ first: text });
+      const a = value(value(leaf('a'), leaf('b')).value, leaf('c'));
+      const same = value(value(leaf('A'), leaf('B')).value, leaf('C'));
+      const other = value(value(leaf('A'), leaf('x')).value, leaf('C'));
+      expect(itemEquivalent(a, same, context)).toBe(true);
+      expect(itemEquivalent(a, other, context)).toBe(false);
+      expect(equivalent([a, other], [other, same], context)).toBe(true);
     });
 
     // A model's rule can make a value not equivalent to itself (a CodeableConcept without codings,
@@ -790,4 +927,58 @@ function somePermutationPairs(left: Collection, right: Collection): boolean {
     return false;
   };
   return search(0);
+}
+
+/** The code of the error an action raises; a native error, such as a RangeError, fails the test. */
+function codeOf(action: () => unknown): string | undefined {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof FhirPathError) return error.code;
+    throw error;
+  }
+  return undefined;
+}
+
+function expectLimitExceeded(a: Item, b: Item): void {
+  for (const compare of [itemEquals, itemEquivalent]) {
+    expect(codeOf(() => compare(a, b, ctx))).toBe('eval/limit-exceeded');
+    expect(codeOf(() => compare(b, a, ctx))).toBe('eval/limit-exceeded');
+  }
+}
+
+/**
+ * `=` or `~` of two lists of JSON values, written as the spec describes it: recursively, the items
+ * in order for `=` and in any order for `~`, with nested arrays flattened and `null` left out.
+ */
+function recursiveMatch(a: unknown, b: unknown, anyOrder = false): boolean {
+  const left = [a].flat(Number.POSITIVE_INFINITY).filter((item) => item !== null);
+  const right = [b].flat(Number.POSITIVE_INFINITY).filter((item) => item !== null);
+  if (left.length !== right.length) return false;
+  if (!anyOrder) return left.every((item, index) => sameJson(item, right[index], false));
+  const [first, ...rest] = left;
+  return (
+    left.length === 0 ||
+    right.some(
+      (item, index) =>
+        sameJson(first, item, true) &&
+        recursiveMatch(
+          rest,
+          right.filter((_item, other) => other !== index),
+          true,
+        ),
+    )
+  );
+}
+
+function sameJson(a: unknown, b: unknown, anyOrder: boolean): boolean {
+  if (typeof a === 'string' && typeof b === 'string' && anyOrder) {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return a === b;
+  const left = new Map(Object.entries(a));
+  const right = new Map(Object.entries(b));
+  return [...new Set([...left.keys(), ...right.keys()])].every((name) =>
+    recursiveMatch(left.get(name) ?? [], right.get(name) ?? [], anyOrder),
+  );
 }

@@ -95,6 +95,15 @@ describe('FHIR equivalence of a CodeableConcept', () => {
     expect(codes({ coding: [{ system: LOINC, code: '2' }] }, { text: 'x' })).toEqual([false]);
   });
 
+  // Not valid FHIR, but a host may pass it: a repeated element needs a pairing of its own.
+  it('compares codings whose system repeats, in any order', () => {
+    const coding = (system: string[], code = '1') => ({ system, code });
+    const xy = { coding: [coding(['x', 'y'])] };
+    expect(codes(xy, { coding: [coding(['x', 'z']), coding(['y', 'x'])] })).toEqual([true]);
+    expect(codes(xy, { coding: [coding(['x', 'z']), coding(['z', 'y'])] })).toEqual([false]);
+    expect(codes(xy, { coding: [coding(['y', 'x'], '2')] })).toEqual([false]);
+  });
+
   it('gives the same result for one shared JSON object as for two copies', () => {
     const textOnly = { text: 'same' };
     const coded = { coding: [{ system: LOINC, code: '2' }] };
